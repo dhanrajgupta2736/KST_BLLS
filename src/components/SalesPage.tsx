@@ -14,6 +14,8 @@ import { exportSalesToExcel } from '../lib/excel';
 import { formatDateTimeShort, formatInr, toLocalDateInputValue } from '../lib/format';
 import { printReceipt } from '../lib/printerBridge';
 import { formatBillWhatsAppMessage, sendWhatsAppSmart } from '../lib/whatsappClient';
+import { ReceiptPreviewCard } from './ReceiptPreviewCard';
+import type { ReceiptRenderContext } from '../lib/printLayouts';
 
 interface SalesPageProps {
   data: AppDataSnapshot;
@@ -28,10 +30,28 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'ALL' | 'PAID' | 'UNPAID'>('ALL');
   const [selectedSale, setSelectedSale] = React.useState<Sale | null>(null);
+  const [modalTab, setModalTab] = React.useState<'RECEIPT' | 'DETAILS'>('RECEIPT');
   const [collectSale, setCollectSale] = React.useState<Sale | null>(null);
   const [collectAmount, setCollectAmount] = React.useState('');
   const [collectMode, setCollectMode] = React.useState<'CASH' | 'PHONEPE' | 'BANK'>('CASH');
   const [toast, setToast] = React.useState<string | null>(null);
+
+  const itemMrpByBarcode = React.useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const item of data.items) {
+      map[item.barcode.toUpperCase()] = item.mrp;
+    }
+    return map;
+  }, [data.items]);
+
+  function getReceiptContext(sale: Sale): ReceiptRenderContext {
+    const party = sale.partyId ? data.parties.find((p) => p.id === sale.partyId) : undefined;
+    return {
+      customerAddress: party?.address,
+      partyCurrentBalance: party ? party.currentBalance : sale.balanceDue,
+      itemMrpByBarcode,
+    };
+  }
 
   const filtered = data.sales.filter((s) => {
     const dStr = toLocalDateInputValue(new Date(s.saleDate));
@@ -240,8 +260,12 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
                         )}
                         <button
                           type="button"
-                          onClick={() => setSelectedSale(sale)}
-                          title="View Details"
+                          onClick={() => {
+                            setSelectedSale(sale);
+                            setModalTab('RECEIPT');
+                          }}
+                          title="View Thermal Receipt & Details"
+                          aria-label={`View Invoice #${sale.invoiceNo}`}
                           className="p-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5" />
@@ -249,7 +273,12 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
                         <button
                           type="button"
                           onClick={async () => {
-                            const res = await printReceipt(sale, data.settings, true);
+                            const res = await printReceipt(
+                              sale,
+                              data.settings,
+                              true,
+                              getReceiptContext(sale)
+                            );
                             notify(
                               res.success
                                 ? `Reprinted Bill #${sale.invoiceNo}`
@@ -257,6 +286,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
                             );
                           }}
                           title="Reprint Receipt"
+                          aria-label={`Reprint Invoice #${sale.invoiceNo}`}
                           className="p-1.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 cursor-pointer"
                         >
                           <Printer className="w-3.5 h-3.5" />
@@ -279,11 +309,11 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
         </div>
       </div>
 
-      {/* View Invoice Details Modal */}
+      {/* View Invoice Details & Thermal Receipt Preview Modal */}
       {selectedSale && (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-lg p-5 space-y-3 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-xl p-5 space-y-3 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   Invoice #{selectedSale.invoiceNo}
@@ -292,45 +322,104 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
                   {formatDateTimeShort(selectedSale.saleDate)} • {selectedSale.customerName}
                 </p>
               </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await printReceipt(
+                      selectedSale,
+                      data.settings,
+                      true,
+                      getReceiptContext(selectedSale)
+                    );
+                    notify(
+                      res.success
+                        ? `Sent Bill #${selectedSale.invoiceNo} to printer`
+                        : `Print issue: ${res.failureReason || 'Check printer'}`
+                    );
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print Receipt
+                </button>
+                <button
+                  type="button"
+                  aria-label="Close invoice preview"
+                  onClick={() => setSelectedSale(null)}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-bold">
               <button
                 type="button"
-                onClick={() => setSelectedSale(null)}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                onClick={() => setModalTab('RECEIPT')}
+                className={`px-3 py-1.5 cursor-pointer ${
+                  modalTab === 'RECEIPT'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white text-slate-600 hover:bg-slate-50'
+                }`}
               >
-                <X className="w-5 h-5" />
+                Thermal Receipt Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('DETAILS')}
+                className={`px-3 py-1.5 cursor-pointer border-l border-slate-300 ${
+                  modalTab === 'DETAILS'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Line Details
               </button>
             </div>
 
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th className="py-1.5 px-2">Item</th>
-                  <th className="py-1.5 px-2 text-center">Qty</th>
-                  <th className="py-1.5 px-2 text-right">Rate</th>
-                  <th className="py-1.5 px-2 text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {selectedSale.items.map((l, idx) => (
-                  <tr key={idx}>
-                    <td className="py-1.5 px-2">
-                      <b>{l.itemName}</b> <span className="text-slate-500">({l.barcode} · {l.sizeRange})</span>
-                    </td>
-                    <td className="py-1.5 px-2 text-center">{l.qty} {l.unit}</td>
-                    <td className="py-1.5 px-2 text-right">{formatInr(l.unitPrice)}</td>
-                    <td className="py-1.5 px-2 text-right font-bold">{formatInr(l.lineTotal)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            {modalTab === 'RECEIPT' ? (
+              <div className="bg-slate-100 rounded-lg p-4 flex justify-center">
+                <ReceiptPreviewCard
+                  sale={selectedSale}
+                  settings={data.settings}
+                  context={getReceiptContext(selectedSale)}
+                />
+              </div>
+            ) : (
+              <>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="py-1.5 px-2">Item</th>
+                      <th className="py-1.5 px-2 text-center">Qty</th>
+                      <th className="py-1.5 px-2 text-right">Rate</th>
+                      <th className="py-1.5 px-2 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {selectedSale.items.map((l, idx) => (
+                      <tr key={idx}>
+                        <td className="py-1.5 px-2">
+                          <b>{l.itemName}</b> <span className="text-slate-500">({l.barcode} · {l.sizeRange})</span>
+                        </td>
+                        <td className="py-1.5 px-2 text-center">{l.qty} {l.unit}</td>
+                        <td className="py-1.5 px-2 text-right">{formatInr(l.unitPrice)}</td>
+                        <td className="py-1.5 px-2 text-right font-bold">{formatInr(l.lineTotal)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
 
-            <div className="border-t border-slate-200 pt-2 text-xs space-y-1">
-              <div className="flex justify-between"><span>Net Total</span><b>{formatInr(selectedSale.netTotal)}</b></div>
-              <div className="flex justify-between"><span>Received ({selectedSale.paymentMode})</span><span>{formatInr(selectedSale.amountReceived)}</span></div>
-              {selectedSale.balanceDue > 0 && (
-                <div className="flex justify-between text-rose-600 font-bold"><span>Balance Due</span><span>{formatInr(selectedSale.balanceDue)}</span></div>
-              )}
-            </div>
+                <div className="border-t border-slate-200 pt-2 text-xs space-y-1">
+                  <div className="flex justify-between"><span>Net Total</span><b>{formatInr(selectedSale.netTotal)}</b></div>
+                  <div className="flex justify-between"><span>Received ({selectedSale.paymentMode})</span><span>{formatInr(selectedSale.amountReceived)}</span></div>
+                  {selectedSale.balanceDue > 0 && (
+                    <div className="flex justify-between text-rose-600 font-bold"><span>Balance Due</span><span>{formatInr(selectedSale.balanceDue)}</span></div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

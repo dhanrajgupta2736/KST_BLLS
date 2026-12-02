@@ -18,7 +18,27 @@ export interface LabelCalibration {
   showMrp: boolean;
   showSize: boolean;
   showShopName: boolean;
+  showPolicyLines?: boolean;
+  policyLine1?: string;
+  policyLine2?: string;
+  policyLine3?: string;
   darkness: number;       // TSPL density 1-15
+}
+
+export type ReceiptPageSize = '2INCH' | '3INCH' | '4INCH' | 'CUSTOM';
+export type ReceiptTextSize = 'SMALL' | 'MEDIUM' | 'LARGE';
+
+export interface ReceiptConfig {
+  pageSize: ReceiptPageSize;
+  customChars: number;
+  textSize: ReceiptTextSize;
+  receiptTitle: string;
+  shopState: string;
+  shopEmail: string;
+  showLogo: boolean;
+  showMrp: boolean;
+  showPlaceOfSupply: boolean;
+  showCurrentBalance: boolean;
 }
 
 export type WhatsAppProvider = 'QR_PACED' | 'CLOUD_API';
@@ -34,6 +54,7 @@ export interface ShopSettings {
   printerName: string;
   printMode: PrintMode;
   labelCalibration: LabelCalibration;
+  receiptConfig?: ReceiptConfig;
   whatsappAutoSend: boolean;
   waProvider: WhatsAppProvider;
   waCloudPhoneNumberId: string;
@@ -99,6 +120,7 @@ export interface SaleLineInput {
   qty: number;
   unit: string;
   unitPrice: number;
+  mrp?: number;
   discountValue: number;
   discountType: DiscountType;
   discountAmount: number;
@@ -200,6 +222,7 @@ export interface PosCartLine {
   retailDefaultDiscType: DiscountType;
   wholesalePrice: number;
   purchasePrice: number;
+  mrp?: number;
   /** True if user manually edited rate or discount on this row */
   customRateOverride: boolean;
   customDiscountOverride: boolean;

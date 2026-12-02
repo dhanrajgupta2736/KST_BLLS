@@ -8,7 +8,14 @@ import {
   RefreshCw,
   Upload,
 } from 'lucide-react';
-import type { AppDataSnapshot, ShopSettings } from '../types';
+import type {
+  AppDataSnapshot,
+  ReceiptConfig,
+  ReceiptPageSize,
+  ReceiptTextSize,
+  Sale,
+  ShopSettings,
+} from '../types';
 import {
   exportLocalSnapshotJson,
   getSavedSupabaseConfig,
@@ -21,6 +28,8 @@ import {
   printReceipt,
   type PrinterDevice,
 } from '../lib/printerBridge';
+import { getResolvedReceiptConfig } from '../lib/printLayouts';
+import { ReceiptPreviewCard } from './ReceiptPreviewCard';
 
 interface SettingsPageProps {
   data: AppDataSnapshot;
@@ -28,6 +37,17 @@ interface SettingsPageProps {
   onSaveSettings: (settings: ShopSettings) => Promise<void>;
   onReloadAll: () => Promise<void>;
 }
+
+const PAGE_SIZE_OPTIONS: Array<{
+  id: ReceiptPageSize;
+  title: string;
+  subtitle: string;
+}> = [
+  { id: '2INCH', title: '2 Inch', subtitle: '58mm' },
+  { id: '3INCH', title: '3 Inch', subtitle: '68mm' },
+  { id: '4INCH', title: '4 Inch', subtitle: '88mm' },
+  { id: 'CUSTOM', title: 'Custom', subtitle: '(Chars)' },
+];
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   data,
@@ -51,58 +71,108 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     void listAvailablePrinters().then(setPrinters);
   }, []);
 
+  const receiptCfg = getResolvedReceiptConfig(form);
+
+  function updateReceiptCfg(patch: Partial<ReceiptConfig>) {
+    setForm((prev) => ({
+      ...prev,
+      receiptConfig: {
+        ...getResolvedReceiptConfig(prev),
+        ...patch,
+      },
+    }));
+  }
+
   function notify(text: string) {
     setMsg(text);
     setTimeout(() => setMsg((c) => (c === text ? null : c)), 4000);
   }
 
-  async function handleSaveShop(e: React.FormEvent) {
-    e.preventDefault();
-    await onSaveSettings(form);
-    notify('Shop & TSC TE244 settings saved!');
-  }
-
-  async function handleTestReceipt() {
-    const sampleSale = {
-      id: 'test-receipt',
-      docType: 'SALE' as const,
-      invoiceNo: String(form.nextInvoiceNo),
+  const samplePreviewSale: Sale = React.useMemo(
+    () => ({
+      id: 'preview-receipt',
+      docType: 'SALE',
+      invoiceNo: `Inv${form.nextInvoiceNo}`,
       saleDate: new Date().toISOString(),
-      customerName: 'Test Customer (3-inch Roll)',
+      customerName: 'Shree Sai Garments (Sample Party)',
       customerMobile: '9822001122',
-      pricingMode: 'RETAIL' as const,
-      subtotal: 700,
+      pricingMode: 'RETAIL',
+      subtotal: 4099,
       itemDiscountTotal: 350,
       billDiscountValue: 0,
-      billDiscountType: 'FLAT' as const,
+      billDiscountType: 'PERCENT',
       billDiscountAmount: 0,
       additionalCharges: 0,
-      netTotal: 350,
-      amountReceived: 500,
+      netTotal: 3749,
+      amountReceived: 3749,
       balanceDue: 0,
-      paymentMode: 'CASH' as const,
+      paymentMode: 'CASH',
       paymentSplit: [],
-      remarks: 'TSC TE244 3-inch Receipt Alignment Test',
+      remarks: '',
       items: [
+        {
+          barcode: 'VK3P2699',
+          itemName: 'VICHITRA KALI 3 PIS',
+          sizeRange: 'LXL',
+          qty: 1,
+          unit: 'PCS',
+          unitPrice: 2699,
+          mrp: 2699,
+          discountValue: 0,
+          discountType: 'FLAT',
+          discountAmount: 0,
+          lineTotal: 2699,
+          purchasePriceSnapshot: 1450,
+        },
         {
           barcode: 'ALP260',
           itemName: 'ALPHINE NIGHTY',
           sizeRange: 'M-XXL',
-          qty: 1,
+          qty: 2,
           unit: 'PCS',
           unitPrice: 700,
-          discountValue: 50,
-          discountType: 'PERCENT' as const,
+          mrp: 700,
+          discountValue: 25,
+          discountType: 'PERCENT',
           discountAmount: 350,
-          lineTotal: 350,
+          lineTotal: 1050,
           purchasePriceSnapshot: 210,
         },
       ],
-    };
-    const res = await printReceipt(sampleSale, form, true);
+    }),
+    [form.nextInvoiceNo]
+  );
+
+  const sampleContext = React.useMemo(
+    () => ({
+      customerAddress: 'Main Cloth Market, Nashik',
+      placeOfSupply: receiptCfg.shopState
+        ? receiptCfg.shopState.replace(/^\d+-/, '').trim()
+        : 'Maharashtra',
+      partyCurrentBalance: 800,
+    }),
+    [receiptCfg.shopState]
+  );
+
+  async function handleSaveShop(e: React.FormEvent) {
+    e.preventDefault();
+    await onSaveSettings({
+      ...form,
+      receiptConfig: receiptCfg,
+    });
+    notify('Shop & thermal receipt layout settings saved!');
+  }
+
+  async function handleTestReceipt() {
+    const res = await printReceipt(
+      samplePreviewSale,
+      { ...form, receiptConfig: receiptCfg },
+      true,
+      sampleContext
+    );
     notify(
       res.success
-        ? `Sent test 3-inch receipt to ${form.printerName}`
+        ? `Sent test thermal receipt to ${form.printerName}`
         : `Print failed: ${res.failureReason || 'Check printer'}`
     );
   }
@@ -141,9 +211,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }
 
   return (
-    <div className="space-y-5 max-w-4xl">
-      <div>
-        <h1 className="text-lg font-bold text-slate-900">Settings, Printer & Cloud Sync</h1>
+    <div className="space-y-5 max-w-6xl">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-bold text-slate-900">Settings, Thermal Receipt & Cloud Sync</h1>
+          <p className="text-xs text-slate-500">
+            Configure your KST thermal receipt layout, printer dimensions, and shop details.
+          </p>
+        </div>
       </div>
 
       {msg && (
@@ -152,101 +227,304 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
-      {/* Shop Profile & Printer Settings */}
+      {/* Shop Profile & Thermal Receipt Designer (2-Column: Controls + Live Paper Preview) */}
       <form
         onSubmit={handleSaveShop}
-        className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 shadow-xs"
+        className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden"
       >
-        <h2 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">
-          Shop Details & TSC TE244 Printer
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">Shop Name</label>
-            <input
-              type="text"
-              value={form.shopName}
-              onChange={(e) => setForm({ ...form, shopName: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold"
-            />
+        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+          <div className="flex items-center gap-2">
+            <Printer className="w-4 h-4 text-sky-600" />
+            <h2 className="text-sm font-bold text-slate-900">
+              Thermal Printer & Receipt Layout
+            </h2>
           </div>
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">Shop Phone</label>
-            <input
-              type="text"
-              value={form.shopPhone}
-              onChange={(e) => setForm({ ...form, shopPhone: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block font-semibold text-slate-600 mb-1">Shop Address</label>
-            <input
-              type="text"
-              value={form.shopAddress}
-              onChange={(e) => setForm({ ...form, shopAddress: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block font-semibold text-slate-600 mb-1">Receipt Footer</label>
-            <input
-              type="text"
-              value={form.receiptFooter}
-              onChange={(e) => setForm({ ...form, receiptFooter: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300"
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">Next Invoice No</label>
-            <input
-              type="number"
-              value={form.nextInvoiceNo}
-              onChange={(e) => setForm({ ...form, nextInvoiceNo: Number(e.target.value) || 1 })}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold"
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">
-              Thermal Printer Name {printers.length > 0 ? '(Detected Windows Printers)' : ''}
-            </label>
-            {printers.length > 0 ? (
-              <select
-                value={form.printerName}
-                onChange={(e) => setForm({ ...form, printerName: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
-              >
-                {printers.map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.name} {p.isDefault ? '(Default)' : ''}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                value={form.printerName}
-                onChange={(e) => setForm({ ...form, printerName: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
-              />
-            )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleTestReceipt()}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" /> Test Receipt Print
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+            >
+              Save Shop Settings
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-          <button
-            type="button"
-            onClick={() => void handleTestReceipt()}
-            className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" /> Test 3&quot; Receipt Print
-          </button>
-          <button
-            type="submit"
-            className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
-          >
-            Save Shop Settings
-          </button>
+        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+          {/* Left Controls */}
+          <div className="lg:col-span-6 p-5 space-y-5 text-xs">
+            {/* Page Size & Text Size */}
+            <div className="space-y-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Thermal Paper & Text Size
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">Page Size</label>
+                <div className="grid grid-cols-4 border border-slate-300 rounded-lg overflow-hidden divide-x divide-slate-300">
+                  {PAGE_SIZE_OPTIONS.map((opt) => {
+                    const active = receiptCfg.pageSize === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateReceiptCfg({ pageSize: opt.id })}
+                        className={`px-2 py-2 text-center transition cursor-pointer ${
+                          active
+                            ? 'bg-sky-600 text-white font-bold'
+                            : 'bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold leading-tight">{opt.title}</div>
+                        {opt.id === 'CUSTOM' ? (
+                          <div className="mt-1 flex flex-col items-center gap-0.5">
+                            <input
+                              type="number"
+                              min={32}
+                              max={80}
+                              aria-label="Custom characters per line"
+                              value={receiptCfg.customChars}
+                              onClick={(ev) => ev.stopPropagation()}
+                              onChange={(ev) =>
+                                updateReceiptCfg({
+                                  pageSize: 'CUSTOM',
+                                  customChars: Math.max(32, Math.min(80, Number(ev.target.value) || 57)),
+                                })
+                              }
+                              className="w-12 text-center py-0.5 rounded bg-white text-slate-900 font-bold text-xs border border-sky-200"
+                            />
+                            <span className={`text-[10px] ${active ? 'text-sky-100' : 'text-slate-500'}`}>
+                              (Chars)
+                            </span>
+                          </div>
+                        ) : (
+                          <div className={`text-[11px] mt-0.5 ${active ? 'text-sky-100' : 'text-slate-500'}`}>
+                            {opt.subtitle}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="receipt-text-size" className="block font-semibold text-slate-700 mb-1">
+                    Invoice Text Size
+                  </label>
+                  <select
+                    id="receipt-text-size"
+                    value={receiptCfg.textSize}
+                    onChange={(e) =>
+                      updateReceiptCfg({ textSize: e.target.value as ReceiptTextSize })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                  >
+                    <option value="SMALL">Small</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="LARGE">Large</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="receipt-title" className="block font-semibold text-slate-700 mb-1">
+                    Receipt Heading
+                  </label>
+                  <input
+                    id="receipt-title"
+                    type="text"
+                    value={receiptCfg.receiptTitle}
+                    onChange={(e) => updateReceiptCfg({ receiptTitle: e.target.value })}
+                    placeholder="Tax Invoice"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-x-4 gap-y-2 pt-1">
+                <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={receiptCfg.showLogo}
+                    onChange={(e) => updateReceiptCfg({ showLogo: e.target.checked })}
+                  />
+                  Show KST Logo
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={receiptCfg.showMrp}
+                    onChange={(e) => updateReceiptCfg({ showMrp: e.target.checked })}
+                  />
+                  Show Item MRP
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={receiptCfg.showPlaceOfSupply}
+                    onChange={(e) => updateReceiptCfg({ showPlaceOfSupply: e.target.checked })}
+                  />
+                  Place of Supply
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={receiptCfg.showCurrentBalance}
+                    onChange={(e) => updateReceiptCfg({ showCurrentBalance: e.target.checked })}
+                  />
+                  Current Bal.
+                </label>
+              </div>
+            </div>
+
+            {/* Shop Details */}
+            <div className="space-y-3 border-t border-slate-200 pt-4">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Shop Header & Printer Details
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="shop-name" className="block font-semibold text-slate-600 mb-1">
+                    Shop Name
+                  </label>
+                  <input
+                    id="shop-name"
+                    type="text"
+                    value={form.shopName}
+                    onChange={(e) => setForm({ ...form, shopName: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="shop-phone" className="block font-semibold text-slate-600 mb-1">
+                    Ph.No.
+                  </label>
+                  <input
+                    id="shop-phone"
+                    type="text"
+                    value={form.shopPhone}
+                    onChange={(e) => setForm({ ...form, shopPhone: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="shop-address" className="block font-semibold text-slate-600 mb-1">
+                    Shop Address
+                  </label>
+                  <input
+                    id="shop-address"
+                    type="text"
+                    value={form.shopAddress}
+                    onChange={(e) => setForm({ ...form, shopAddress: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="shop-state" className="block font-semibold text-slate-600 mb-1">
+                    State
+                  </label>
+                  <input
+                    id="shop-state"
+                    type="text"
+                    value={receiptCfg.shopState}
+                    onChange={(e) => updateReceiptCfg({ shopState: e.target.value })}
+                    placeholder="27-Maharashtra"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="shop-email" className="block font-semibold text-slate-600 mb-1">
+                    Email
+                  </label>
+                  <input
+                    id="shop-email"
+                    type="email"
+                    value={receiptCfg.shopEmail}
+                    onChange={(e) => updateReceiptCfg({ shopEmail: e.target.value })}
+                    placeholder="aicg.kalasurbhi@gmail.com"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="receipt-footer" className="block font-semibold text-slate-600 mb-1">
+                    Receipt Footer
+                  </label>
+                  <input
+                    id="receipt-footer"
+                    type="text"
+                    value={form.receiptFooter}
+                    onChange={(e) => setForm({ ...form, receiptFooter: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="next-invoice-no" className="block font-semibold text-slate-600 mb-1">
+                    Next Invoice No
+                  </label>
+                  <input
+                    id="next-invoice-no"
+                    type="number"
+                    value={form.nextInvoiceNo}
+                    onChange={(e) => setForm({ ...form, nextInvoiceNo: Number(e.target.value) || 1 })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="printer-name" className="block font-semibold text-slate-600 mb-1">
+                    Thermal Printer Name {printers.length > 0 ? '(Detected)' : ''}
+                  </label>
+                  {printers.length > 0 ? (
+                    <select
+                      id="printer-name"
+                      value={form.printerName}
+                      onChange={(e) => setForm({ ...form, printerName: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                    >
+                      {printers.map((p) => (
+                        <option key={p.name} value={p.name}>
+                          {p.name} {p.isDefault ? '(Default)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      id="printer-name"
+                      type="text"
+                      value={form.printerName}
+                      onChange={(e) => setForm({ ...form, printerName: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Live Thermal Receipt Preview */}
+          <div className="lg:col-span-6 bg-slate-100/80 p-5 flex flex-col items-center justify-start">
+            <div className="w-full flex items-center justify-between mb-3">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Live Thermal Receipt Preview
+              </span>
+              <span className="text-[11px] font-mono bg-white border border-slate-200 px-2 py-0.5 rounded text-slate-600">
+                {receiptCfg.pageSize === 'CUSTOM'
+                  ? `Custom ${receiptCfg.customChars} Chars`
+                  : receiptCfg.pageSize}{' '}
+                · {receiptCfg.textSize}
+              </span>
+            </div>
+            <ReceiptPreviewCard
+              sale={samplePreviewSale}
+              settings={{ ...form, receiptConfig: receiptCfg }}
+              context={sampleContext}
+            />
+          </div>
         </div>
       </form>
 

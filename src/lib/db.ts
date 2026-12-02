@@ -84,8 +84,8 @@ export function createDefaultSnapshot(): AppDataSnapshot {
     settings: {
       id: 1,
       shopName: 'Kalasurbhi Textile',
-      shopPhone: '',
-      shopAddress: '',
+      shopPhone: '9422252881',
+      shopAddress: 'N.53/A/H1/S/10/02 Raj Ratan Nagar, Cidco, Nashik-09',
       receiptFooter: 'Thank you for shopping with Kalasurbhi Textile!',
       nextInvoiceNo: 9971,
       nextPurchaseNo: 1001,
@@ -103,7 +103,23 @@ export function createDefaultSnapshot(): AppDataSnapshot {
         showMrp: true,
         showSize: true,
         showShopName: true,
+        showPolicyLines: true,
+        policyLine1: '# NO REFUND #',
+        policyLine2: '# ONLY EXCHANGE WITHIN 48 HOURS',
+        policyLine3: '# NO BILL NO EXCHANGE',
         darkness: 10,
+      },
+      receiptConfig: {
+        pageSize: 'CUSTOM',
+        customChars: 57,
+        textSize: 'SMALL',
+        receiptTitle: 'Tax Invoice',
+        shopState: '27-Maharashtra',
+        shopEmail: 'aicg.kalasurbhi@gmail.com',
+        showLogo: true,
+        showMrp: true,
+        showPlaceOfSupply: true,
+        showCurrentBalance: true,
       },
       whatsappAutoSend: false,
       waProvider: 'QR_PACED',
@@ -119,6 +135,26 @@ export function createDefaultSnapshot(): AppDataSnapshot {
       { id: 'acct-bank', name: 'Bank Account', accountType: 'BANK', balance: 0 },
     ],
     items: [
+      {
+        id: makeUuid(),
+        barcode: 'VK3P2699',
+        name: 'VICHITRA KALI 3 PIS',
+        category: '3 PIECE SET',
+        sizeRange: 'LXL',
+        unit: 'PCS',
+        retailPrice: 2699,
+        defaultDiscountValue: 0,
+        defaultDiscountType: 'FLAT',
+        wholesalePrice: 1850,
+        purchasePrice: 1450,
+        mrp: 2699,
+        currentStock: 12,
+        minStockAlert: 4,
+        taxRate: 0,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      },
       {
         id: makeUuid(),
         barcode: 'ALP260',
@@ -234,7 +270,20 @@ function readLocalSnapshot(): AppDataSnapshot {
     if (raw) {
       const parsed = JSON.parse(raw) as AppDataSnapshot;
       const defaults = createDefaultSnapshot();
-      parsed.settings = { ...defaults.settings, ...parsed.settings };
+      parsed.settings = {
+        ...defaults.settings,
+        ...parsed.settings,
+        shopPhone: parsed.settings.shopPhone || defaults.settings.shopPhone,
+        shopAddress: parsed.settings.shopAddress || defaults.settings.shopAddress,
+        labelCalibration: {
+          ...defaults.settings.labelCalibration,
+          ...(parsed.settings.labelCalibration ?? {}),
+        },
+        receiptConfig: {
+          ...defaults.settings.receiptConfig!,
+          ...(parsed.settings.receiptConfig ?? {}),
+        },
+      };
       return parsed;
     }
   } catch {
@@ -320,18 +369,28 @@ export async function loadSnapshot(): Promise<AppDataSnapshot> {
   }
 
   const s = settingsRes.data;
+  const defaults = createDefaultSnapshot().settings;
+  const rawCal = (s.label_calibration ?? {}) as Record<string, unknown>;
+  const { __receiptConfig, ...cleanCal } = rawCal;
   return {
     settings: {
       id: s.id,
       shopName: s.shop_name,
-      shopPhone: s.shop_phone,
-      shopAddress: s.shop_address,
+      shopPhone: s.shop_phone || defaults.shopPhone,
+      shopAddress: s.shop_address || defaults.shopAddress,
       receiptFooter: s.receipt_footer,
       nextInvoiceNo: s.next_invoice_no,
       nextPurchaseNo: s.next_purchase_no,
       printerName: s.printer_name,
       printMode: s.print_mode,
-      labelCalibration: s.label_calibration,
+      labelCalibration: {
+        ...defaults.labelCalibration,
+        ...(cleanCal as Partial<ShopSettings['labelCalibration']>),
+      },
+      receiptConfig: {
+        ...defaults.receiptConfig!,
+        ...((__receiptConfig as Partial<NonNullable<ShopSettings['receiptConfig']>>) ?? {}),
+      },
       whatsappAutoSend: Boolean(s.whatsapp_auto_send),
       waProvider: (s.wa_provider as 'QR_PACED' | 'CLOUD_API') || 'QR_PACED',
       waCloudPhoneNumberId: s.wa_cloud_phone_number_id ?? '',
@@ -465,7 +524,10 @@ export async function saveSettings(settings: ShopSettings): Promise<void> {
       next_purchase_no: settings.nextPurchaseNo,
       printer_name: settings.printerName,
       print_mode: settings.printMode,
-      label_calibration: settings.labelCalibration,
+      label_calibration: {
+        ...settings.labelCalibration,
+        __receiptConfig: settings.receiptConfig,
+      },
       whatsapp_auto_send: settings.whatsappAutoSend,
       wa_provider: settings.waProvider,
       wa_cloud_phone_number_id: settings.waCloudPhoneNumberId,

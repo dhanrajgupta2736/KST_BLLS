@@ -11,11 +11,13 @@ import {
 import type { AppDataSnapshot, Item, LabelCalibration, ShopSettings } from '../types';
 import {
   buildTsplStickerScript,
+  DEFAULT_TAG_POLICY_LINES,
   expandTagQueue,
-  renderCode128SvgDataUri,
+  getResolvedLabelCalibration,
 } from '../lib/printLayouts';
 import { printBarcodeTags } from '../lib/printerBridge';
 import { formatInr } from '../lib/format';
+import { GarmentTagCard } from './GarmentTagCard';
 
 interface TagStudioPageProps {
   data: AppDataSnapshot;
@@ -38,17 +40,21 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
 }) => {
   const [selectedItemId, setSelectedItemId] = React.useState<string>(data.items[0]?.id ?? '');
   const [manualQty, setManualQty] = React.useState('4');
-  const [cal, setCal] = React.useState<LabelCalibration>(data.settings.labelCalibration);
+  const [cal, setCal] = React.useState<LabelCalibration>(() =>
+    getResolvedLabelCalibration(data.settings)
+  );
   const [printMode, setPrintMode] = React.useState(data.settings.printMode);
+  const [previewMode, setPreviewMode] = React.useState<'SINGLE' | 'TWO_UP'>('SINGLE');
   const [showTspl, setShowTspl] = React.useState(false);
   const [printing, setPrinting] = React.useState(false);
   const [message, setMessage] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    setCal(data.settings.labelCalibration);
+    setCal(getResolvedLabelCalibration(data.settings));
     setPrintMode(data.settings.printMode);
   }, [data.settings]);
 
+  const resolvedCal = getResolvedLabelCalibration(data.settings, cal);
   const pendingEntries = data.tagQueue.filter((t) => t.status === 'PENDING');
   const printedEntries = data.tagQueue.filter((t) => t.status === 'PRINTED');
   const expandedPending = expandTagQueue(pendingEntries);
@@ -87,9 +93,9 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
     await onSaveSettings({
       ...data.settings,
       printMode,
-      labelCalibration: cal,
+      labelCalibration: resolvedCal,
     });
-    notify('Saved 50×38mm 2-up TSC TE244 label settings');
+    notify('Saved 50×38mm garment tag & TSC TE244 settings');
   }
 
   async function handlePrintAllQueued() {
@@ -102,9 +108,9 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
       const updatedSettings: ShopSettings = {
         ...data.settings,
         printMode,
-        labelCalibration: cal,
+        labelCalibration: resolvedCal,
       };
-      const res = await printBarcodeTags(expandedPending, updatedSettings, cal);
+      const res = await printBarcodeTags(expandedPending, updatedSettings, resolvedCal);
       if (res.success) {
         await onMarkPrinted(pendingEntries.map((p) => p.id));
         notify(`Sent ${expandedPending.length} tags (${Math.ceil(expandedPending.length / 2)} rows) to ${updatedSettings.printerName}`);
@@ -123,9 +129,9 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
       const updatedSettings: ShopSettings = {
         ...data.settings,
         printMode,
-        labelCalibration: cal,
+        labelCalibration: resolvedCal,
       };
-      const res = await printBarcodeTags(previewPair, updatedSettings, cal);
+      const res = await printBarcodeTags(previewPair, updatedSettings, resolvedCal);
       notify(
         res.success
           ? `Test row (2 tags) sent to ${updatedSettings.printerName}`
@@ -140,17 +146,17 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
     () =>
       buildTsplStickerScript(
         expandedPending.length > 0 ? expandedPending.slice(0, 4) : previewPair,
-        { ...data.settings, printMode, labelCalibration: cal },
-        cal
+        { ...data.settings, printMode, labelCalibration: resolvedCal },
+        resolvedCal
       ),
-    [expandedPending, previewPair, data.settings, printMode, cal]
+    [expandedPending, previewPair, data.settings, printMode, resolvedCal]
   );
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-bold text-slate-900">
-          Tag Studio — 50×38mm 2-Up Stickers (TSC TE244)
+          Tag Studio — 50×38mm Garment Stickers (2-Up TSC TE244)
         </h1>
         <div className="flex flex-wrap gap-2">
           <button
@@ -179,9 +185,9 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Left 2 Columns: Add to Queue + Pending Batch List */}
-        <div className="lg:col-span-2 space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left Columns: Add to Queue + Pending Batch List */}
+        <div className="lg:col-span-7 space-y-4">
           {/* Quick Queue Picker */}
           <form
             onSubmit={async (e) => {
@@ -194,24 +200,28 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
             className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-end gap-3"
           >
             <div className="flex-1 min-w-[200px]">
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
+              <label htmlFor="tag-item-select" className="block text-xs font-semibold text-slate-600 mb-1">
                 Select Garment Item to Queue
               </label>
               <select
+                id="tag-item-select"
                 value={selectedItemId}
                 onChange={(e) => setSelectedItemId(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold bg-white"
               >
                 {data.items.map((i) => (
                   <option key={i.id} value={i.id}>
-                    {i.barcode} — {i.name} ({i.sizeRange}) · {formatInr(i.retailPrice)}
+                    {i.barcode} — {i.name} ({i.sizeRange}) · MRP {formatInr(i.mrp || i.retailPrice)}
                   </option>
                 ))}
               </select>
             </div>
             <div className="w-24">
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Qty</label>
+              <label htmlFor="tag-qty-input" className="block text-xs font-semibold text-slate-600 mb-1">
+                Qty
+              </label>
               <input
+                id="tag-qty-input"
                 type="number"
                 min="1"
                 value={manualQty}
@@ -256,7 +266,7 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                     <th className="py-2 px-3">Barcode</th>
                     <th className="py-2 px-3">Item Name</th>
                     <th className="py-2 px-3">Size</th>
-                    <th className="py-2 px-3 text-right">Rate</th>
+                    <th className="py-2 px-3 text-right">MRP</th>
                     <th className="py-2 px-3 w-28 text-center">Sticker Qty</th>
                     <th className="py-2 px-3 text-right">Remove</th>
                   </tr>
@@ -268,12 +278,13 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                       <td className="py-2 px-3 font-semibold">{entry.itemName}</td>
                       <td className="py-2 px-3">{entry.sizeRange}</td>
                       <td className="py-2 px-3 text-right font-bold">
-                        {formatInr(entry.retailPrice)}
+                        {formatInr(entry.mrp || entry.retailPrice)}
                       </td>
                       <td className="py-1.5 px-3 text-center">
                         <input
                           type="number"
                           min="1"
+                          aria-label={`Quantity for ${entry.itemName}`}
                           value={entry.qtyToPrint}
                           onChange={(e) =>
                             void onUpdateQty(entry.id, Math.max(1, Number(e.target.value) || 1))
@@ -284,6 +295,7 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                       <td className="py-2 px-3 text-right">
                         <button
                           type="button"
+                          aria-label={`Remove ${entry.itemName}`}
                           onClick={() => void onRemoveQueueEntry(entry.id)}
                           className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
                         >
@@ -298,61 +310,81 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Live 2-Up Visual Preview + Calibration Controls */}
-        <div className="space-y-4">
-          {/* Live 2-up 50x38mm visual strip preview */}
+        {/* Right Columns: Live Garment Tag Preview + Calibration Controls */}
+        <div className="lg:col-span-5 space-y-4">
+          {/* Live Sticker Design Preview */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-800">2-Up Row Preview (100×38mm)</h2>
-              <span className="text-[11px] font-mono bg-slate-100 px-2 py-0.5 rounded">
-                {cal.labelWidthMm}×{cal.labelHeightMm}mm
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-800">Garment Sticker Preview</h2>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {resolvedCal.labelWidthMm}×{resolvedCal.labelHeightMm}mm (2&quot; × 1.5&quot;)
+                </span>
+              </div>
+              <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('SINGLE')}
+                  className={`px-2.5 py-1 cursor-pointer ${
+                    previewMode === 'SINGLE'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  1× Zoom
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('TWO_UP')}
+                  className={`px-2.5 py-1 cursor-pointer border-l border-slate-300 ${
+                    previewMode === 'TWO_UP'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  2-Up Roll
+                </button>
+              </div>
             </div>
 
-            <div className="bg-slate-200/70 p-3 rounded-lg flex justify-center">
-              <div className="grid grid-cols-2 gap-1.5 w-full max-w-[320px]">
-                {[0, 1].map((col) => {
-                  const tag = previewPair[col];
-                  if (!tag) {
+            <div className="bg-slate-200/80 p-3.5 rounded-lg flex justify-center">
+              {previewMode === 'SINGLE' ? (
+                <div className="w-full max-w-[330px]">
+                  {previewPair[0] ? (
+                    <GarmentTagCard
+                      tag={previewPair[0]}
+                      settings={data.settings}
+                      calibration={resolvedCal}
+                      size="large"
+                    />
+                  ) : (
+                    <div className="bg-white/60 border border-dashed border-slate-300 rounded aspect-[50/38]" />
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 w-full max-w-[380px]">
+                  {[0, 1].map((col) => {
+                    const tag = previewPair[col];
+                    if (!tag) {
+                      return (
+                        <div
+                          key={col}
+                          className="bg-white/60 border border-dashed border-slate-300 rounded aspect-[50/38]"
+                        />
+                      );
+                    }
                     return (
-                      <div
+                      <GarmentTagCard
                         key={col}
-                        className="bg-white/60 border border-dashed border-slate-300 rounded h-32"
+                        tag={tag}
+                        settings={data.settings}
+                        calibration={resolvedCal}
+                        size="compact"
                       />
                     );
-                  }
-                  const bc = renderCode128SvgDataUri(tag.barcode);
-                  return (
-                    <div
-                      key={col}
-                      className="bg-white border border-slate-300 rounded p-2 flex flex-col justify-between text-center shadow-2xs aspect-[50/38]"
-                    >
-                      {cal.showShopName && (
-                        <div className="text-[9px] font-extrabold uppercase tracking-wider truncate">
-                          {data.settings.shopName}
-                        </div>
-                      )}
-                      <div className="text-[10px] font-bold truncate">{tag.itemName}</div>
-                      <div className="flex items-center justify-between px-1">
-                        {cal.showSize ? (
-                          <span className="text-[9px] font-bold border border-slate-800 px-1">
-                            {tag.sizeRange}
-                          </span>
-                        ) : (
-                          <span />
-                        )}
-                        <span className="text-xs font-extrabold">{formatInr(tag.retailPrice)}</span>
-                      </div>
-                      {cal.showMrp && tag.mrp > tag.retailPrice && (
-                        <div className="text-[8px] line-through text-slate-500">
-                          MRP {formatInr(tag.mrp)}
-                        </div>
-                      )}
-                      <img src={bc} alt={tag.barcode} className="w-full h-11 object-contain" />
-                    </div>
-                  );
-                })}
-              </div>
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between pt-1">
@@ -373,11 +405,11 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
             )}
           </div>
 
-          {/* Calibration Panel */}
+          {/* Calibration & Policy Lines Panel */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="flex items-center gap-2">
               <Sliders className="w-4 h-4 text-sky-600" />
-              <h2 className="text-sm font-bold text-slate-800">TSC TE244 Calibration</h2>
+              <h2 className="text-sm font-bold text-slate-800">TSC TE244 Calibration & Tag Lines</h2>
             </div>
 
             <div>
@@ -408,8 +440,8 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                 <input
                   type="number"
                   step="0.5"
-                  value={cal.labelWidthMm}
-                  onChange={(e) => setCal({ ...cal, labelWidthMm: Number(e.target.value) })}
+                  value={resolvedCal.labelWidthMm}
+                  onChange={(e) => setCal({ ...resolvedCal, labelWidthMm: Number(e.target.value) })}
                   className="w-full px-2 py-1 rounded border border-slate-300 font-semibold"
                 />
               </div>
@@ -418,8 +450,8 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                 <input
                   type="number"
                   step="0.5"
-                  value={cal.labelHeightMm}
-                  onChange={(e) => setCal({ ...cal, labelHeightMm: Number(e.target.value) })}
+                  value={resolvedCal.labelHeightMm}
+                  onChange={(e) => setCal({ ...resolvedCal, labelHeightMm: Number(e.target.value) })}
                   className="w-full px-2 py-1 rounded border border-slate-300 font-semibold"
                 />
               </div>
@@ -428,8 +460,8 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                 <input
                   type="number"
                   step="0.5"
-                  value={cal.colGapMm}
-                  onChange={(e) => setCal({ ...cal, colGapMm: Number(e.target.value) })}
+                  value={resolvedCal.colGapMm}
+                  onChange={(e) => setCal({ ...resolvedCal, colGapMm: Number(e.target.value) })}
                   className="w-full px-2 py-1 rounded border border-slate-300 font-semibold"
                 />
               </div>
@@ -438,8 +470,8 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                 <input
                   type="number"
                   step="0.5"
-                  value={cal.rowGapMm}
-                  onChange={(e) => setCal({ ...cal, rowGapMm: Number(e.target.value) })}
+                  value={resolvedCal.rowGapMm}
+                  onChange={(e) => setCal({ ...resolvedCal, rowGapMm: Number(e.target.value) })}
                   className="w-full px-2 py-1 rounded border border-slate-300 font-semibold"
                 />
               </div>
@@ -448,8 +480,8 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                 <input
                   type="number"
                   step="0.5"
-                  value={cal.offsetXmm}
-                  onChange={(e) => setCal({ ...cal, offsetXmm: Number(e.target.value) })}
+                  value={resolvedCal.offsetXmm}
+                  onChange={(e) => setCal({ ...resolvedCal, offsetXmm: Number(e.target.value) })}
                   className="w-full px-2 py-1 rounded border border-slate-300 font-semibold"
                 />
               </div>
@@ -458,8 +490,8 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
                 <input
                   type="number"
                   step="0.5"
-                  value={cal.offsetYmm}
-                  onChange={(e) => setCal({ ...cal, offsetYmm: Number(e.target.value) })}
+                  value={resolvedCal.offsetYmm}
+                  onChange={(e) => setCal({ ...resolvedCal, offsetYmm: Number(e.target.value) })}
                   className="w-full px-2 py-1 rounded border border-slate-300 font-semibold"
                 />
               </div>
@@ -469,28 +501,81 @@ export const TagStudioPage: React.FC<TagStudioPageProps> = ({
               <label className="flex items-center gap-1 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={cal.showShopName}
-                  onChange={(e) => setCal({ ...cal, showShopName: e.target.checked })}
+                  checked={resolvedCal.showShopName}
+                  onChange={(e) => setCal({ ...resolvedCal, showShopName: e.target.checked })}
                 />
                 Shop Name
               </label>
               <label className="flex items-center gap-1 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={cal.showSize}
-                  onChange={(e) => setCal({ ...cal, showSize: e.target.checked })}
+                  checked={resolvedCal.showSize}
+                  onChange={(e) => setCal({ ...resolvedCal, showSize: e.target.checked })}
                 />
                 Size
               </label>
               <label className="flex items-center gap-1 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={cal.showMrp}
-                  onChange={(e) => setCal({ ...cal, showMrp: e.target.checked })}
+                  checked={resolvedCal.showMrp}
+                  onChange={(e) => setCal({ ...resolvedCal, showMrp: e.target.checked })}
                 />
-                MRP
+                MRP Label
+              </label>
+              <label className="flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={resolvedCal.showPolicyLines}
+                  onChange={(e) => setCal({ ...resolvedCal, showPolicyLines: e.target.checked })}
+                />
+                Policy Lines
               </label>
             </div>
+
+            {resolvedCal.showPolicyLines && (
+              <div className="space-y-1.5 border-t border-slate-100 pt-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Underlined Policy Lines
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCal({
+                        ...resolvedCal,
+                        policyLine1: DEFAULT_TAG_POLICY_LINES.policyLine1,
+                        policyLine2: DEFAULT_TAG_POLICY_LINES.policyLine2,
+                        policyLine3: DEFAULT_TAG_POLICY_LINES.policyLine3,
+                      })
+                    }
+                    className="text-[10px] font-semibold text-sky-600 hover:underline cursor-pointer"
+                  >
+                    Reset Default
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  aria-label="Policy line 1"
+                  value={resolvedCal.policyLine1}
+                  onChange={(e) => setCal({ ...resolvedCal, policyLine1: e.target.value })}
+                  className="w-full px-2.5 py-1 rounded border border-slate-300 font-semibold uppercase text-[11px]"
+                />
+                <input
+                  type="text"
+                  aria-label="Policy line 2"
+                  value={resolvedCal.policyLine2}
+                  onChange={(e) => setCal({ ...resolvedCal, policyLine2: e.target.value })}
+                  className="w-full px-2.5 py-1 rounded border border-slate-300 font-semibold uppercase text-[11px]"
+                />
+                <input
+                  type="text"
+                  aria-label="Policy line 3"
+                  value={resolvedCal.policyLine3}
+                  onChange={(e) => setCal({ ...resolvedCal, policyLine3: e.target.value })}
+                  className="w-full px-2.5 py-1 rounded border border-slate-300 font-semibold uppercase text-[11px]"
+                />
+              </div>
+            )}
 
             <button
               type="button"

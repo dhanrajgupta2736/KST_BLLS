@@ -3,7 +3,10 @@ import {
   buildThermalReceiptHtml,
   buildTsplStickerScript,
   buildTwoUpStickerHtml,
+  getReceiptWidthMm,
+  getResolvedReceiptConfig,
   type ExpandableTag,
+  type ReceiptRenderContext,
 } from './printLayouts';
 
 const PRINT_BRIDGE_URL = 'http://127.0.0.1:17440';
@@ -96,15 +99,19 @@ function browserPrintHtml(html: string): { success: boolean; failureReason?: str
 export async function printReceipt(
   sale: Sale,
   settings: ShopSettings,
-  silent = true
+  silent = true,
+  context?: ReceiptRenderContext
 ): Promise<{ success: boolean; failureReason?: string }> {
-  const html = buildThermalReceiptHtml(sale, settings);
+  const html = buildThermalReceiptHtml(sale, settings, context);
+  const cfg = getResolvedReceiptConfig(settings);
+  const { pageWidthMm } = getReceiptWidthMm(cfg);
   const bridge = getBridge();
   if (bridge) {
     return bridge.printHtml({
       html,
       printerName: settings.printerName || undefined,
       silent,
+      pageWidthMm,
     });
   }
   return browserPrintHtml(html);

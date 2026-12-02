@@ -1,5 +1,12 @@
 import JsBarcode from 'jsbarcode';
-import type { LabelCalibration, Sale, ShopSettings, TagQueueEntry } from '../types';
+import type {
+  LabelCalibration,
+  ReceiptConfig,
+  Sale,
+  ShopSettings,
+  TagQueueEntry,
+} from '../types';
+import { KST_LOGO_DATA_URI } from './kstLogo';
 
 export interface ExpandableTag {
   barcode: string;
@@ -7,6 +14,83 @@ export interface ExpandableTag {
   sizeRange: string;
   retailPrice: number;
   mrp: number;
+}
+
+export interface ReceiptRenderContext {
+  customerAddress?: string;
+  placeOfSupply?: string;
+  partyCurrentBalance?: number;
+  itemMrpByBarcode?: Record<string, number>;
+}
+
+export const DEFAULT_TAG_POLICY_LINES = {
+  policyLine1: '# NO REFUND #',
+  policyLine2: '# ONLY EXCHANGE WITHIN 48 HOURS',
+  policyLine3: '# NO BILL NO EXCHANGE',
+} as const;
+
+export const DEFAULT_RECEIPT_CONFIG: ReceiptConfig = {
+  pageSize: 'CUSTOM',
+  customChars: 57,
+  textSize: 'SMALL',
+  receiptTitle: 'Tax Invoice',
+  shopState: '27-Maharashtra',
+  shopEmail: 'aicg.kalasurbhi@gmail.com',
+  showLogo: true,
+  showMrp: true,
+  showPlaceOfSupply: true,
+  showCurrentBalance: true,
+};
+
+export function getResolvedReceiptConfig(settings: ShopSettings): ReceiptConfig {
+  return {
+    ...DEFAULT_RECEIPT_CONFIG,
+    ...(settings.receiptConfig ?? {}),
+  };
+}
+
+export interface ResolvedLabelCalibration extends LabelCalibration {
+  showPolicyLines: boolean;
+  policyLine1: string;
+  policyLine2: string;
+  policyLine3: string;
+}
+
+export function getResolvedLabelCalibration(
+  settings: ShopSettings,
+  override?: LabelCalibration
+): ResolvedLabelCalibration {
+  const cal = override ?? settings.labelCalibration;
+  return {
+    ...cal,
+    showPolicyLines: cal.showPolicyLines ?? true,
+    policyLine1: cal.policyLine1 ?? DEFAULT_TAG_POLICY_LINES.policyLine1,
+    policyLine2: cal.policyLine2 ?? DEFAULT_TAG_POLICY_LINES.policyLine2,
+    policyLine3: cal.policyLine3 ?? DEFAULT_TAG_POLICY_LINES.policyLine3,
+  };
+}
+
+export function getReceiptWidthMm(cfg: ReceiptConfig): { pageWidthMm: number; bodyWidthMm: number } {
+  if (cfg.pageSize === '2INCH') {
+    return { pageWidthMm: 58, bodyWidthMm: 52 };
+  }
+  if (cfg.pageSize === '3INCH') {
+    return { pageWidthMm: 68, bodyWidthMm: 62 };
+  }
+  if (cfg.pageSize === '4INCH') {
+    return { pageWidthMm: 88, bodyWidthMm: 82 };
+  }
+  // Custom character width (e.g. 57 chars ≈ 78mm roll / 72mm printable width)
+  const chars = Math.max(32, Math.min(80, Math.round(cfg.customChars || 57)));
+  const pageWidthMm = Math.round(chars * 1.37);
+  const bodyWidthMm = Math.max(46, pageWidthMm - 6);
+  return { pageWidthMm, bodyWidthMm };
+}
+
+export function getReceiptFontSizePx(cfg: ReceiptConfig): number {
+  if (cfg.textSize === 'LARGE') return 12.5;
+  if (cfg.textSize === 'MEDIUM') return 11;
+  return 9.8;
 }
 
 export function expandTagQueue(entries: TagQueueEntry[]): ExpandableTag[] {
@@ -26,22 +110,71 @@ export function expandTagQueue(entries: TagQueueEntry[]): ExpandableTag[] {
   return expanded;
 }
 
-export function renderCode128SvgDataUri(code: string): string {
+export function formatStickerTitleLine(tag: Pick<ExpandableTag, 'itemName' | 'sizeRange'>, showSize: boolean): string {
+  const name = (tag.itemName || '').trim().toUpperCase();
+  const size = (tag.sizeRange || '').trim().toUpperCase();
+  if (showSize && size) {
+    // Avoid duplicating size if itemName already ends with (SIZE)
+    if (name.endsWith(`(${size})`)) return name;
+    return `${name} (${size})`;
+  }
+  return name;
+}
+
+export function formatStickerMrpLine(
+  tag: Pick<ExpandableTag, 'mrp' | 'retailPrice'>,
+  showMrp: boolean
+): string {
+  const displayPrice = Math.round(tag.mrp > 0 ? tag.mrp : tag.retailPrice);
+  if (showMrp) {
+    return `MRP :- ₹${displayPrice}`;
+  }
+  return `₹${Math.round(tag.retailPrice)}`;
+}
+
+export function renderCode128SvgDataUri(
+  code: string,
+  options?: { displayValue?: boolean; height?: number; width?: number }
+): string {
+  const displayValue = options?.displayValue ?? false;
+  const height = options?.height ?? 34;
+  const width = options?.width ?? 1.7;
+
+  if (typeof document === 'undefined' || typeof XMLSerializer === 'undefined') {
+    // Node-safe deterministic SVG barcode fallback for unit tests / SSR
+    const safeCode = escapeHtml(code || 'KST000');
+    const bars = Array.from({ length: 28 }, (_, idx) => {
+      const w = (idx + safeCode.charCodeAt(idx % safeCode.length)) % 3 === 0 ? 3 : 1.5;
+      const x = 6 + idx * 5.2;
+      return `<rect x="${x}" y="0" width="${w}" height="${height}" fill="#000"/>`;
+    }).join('');
+    const svgFallback = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 ${height}" role="img" aria-label="${safeCode}">${bars}</svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgFallback)}`;
+  }
+
   const doc = document.implementation.createHTMLDocument('barcode');
   const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
   try {
     JsBarcode(svg, code || 'KST000', {
       format: 'CODE128',
-      width: 1.8,
-      height: 36,
-      displayValue: true,
-      fontSize: 11,
-      margin: 2,
+      width,
+      height,
+      displayValue,
+      fontSize: 10,
+      margin: 0,
       background: '#ffffff',
       lineColor: '#000000',
     });
   } catch {
-    JsBarcode(svg, '000000', { format: 'CODE128', height: 34, displayValue: true });
+    JsBarcode(svg, '000000', {
+      format: 'CODE128',
+      width,
+      height,
+      displayValue,
+      margin: 0,
+      background: '#ffffff',
+      lineColor: '#000000',
+    });
   }
   const serialized = new XMLSerializer().serializeToString(svg);
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
@@ -55,127 +188,349 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function formatInr(val: number): string {
-  return `₹${Number(val || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+export function formatReceiptNumber(val: number): string {
+  const rounded = Math.round((Number(val || 0) + Number.EPSILON) * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+}
+
+export function formatReceiptDateParts(isoDate: string): { dateText: string; timeText: string } {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) {
+    return { dateText: '', timeText: '' };
+  }
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+
+  let hours = d.getHours();
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12;
+  if (hours === 0) hours = 12;
+  const hh = String(hours).padStart(2, '0');
+
+  return {
+    dateText: `${dd}/${mm}/${yyyy}`,
+    timeText: `${hh}:${minutes} ${ampm}`,
+  };
+}
+
+export interface ReceiptSummaryRow {
+  label: string;
+  value: string;
+  bold?: boolean;
+}
+
+export function buildReceiptSummaryRows(
+  sale: Sale,
+  cfg: ReceiptConfig,
+  context?: ReceiptRenderContext
+): ReceiptSummaryRow[] {
+  const rows: ReceiptSummaryRow[] = [];
+  const totalDisc = Math.round((sale.itemDiscountTotal + sale.billDiscountAmount) * 100) / 100;
+
+  rows.push({
+    label: 'Sub Total',
+    value: formatReceiptNumber(sale.subtotal),
+  });
+
+  if (sale.itemDiscountTotal > 0) {
+    rows.push({
+      label: 'Disc.',
+      value: `-${formatReceiptNumber(sale.itemDiscountTotal)}`,
+    });
+  }
+
+  if (sale.billDiscountAmount > 0) {
+    const discLabel =
+      sale.billDiscountType === 'PERCENT'
+        ? `Disc.(${formatReceiptNumber(sale.billDiscountValue)}%)`
+        : 'Disc.(Flat)';
+    rows.push({
+      label: discLabel,
+      value: `-${formatReceiptNumber(sale.billDiscountAmount)}`,
+    });
+  }
+
+  if (totalDisc > 0) {
+    rows.push({
+      label: 'Total Disc.',
+      value: `-${formatReceiptNumber(totalDisc)}`,
+    });
+  }
+
+  if (sale.additionalCharges > 0) {
+    rows.push({
+      label: 'Addl. Charges',
+      value: formatReceiptNumber(sale.additionalCharges),
+    });
+  }
+
+  rows.push({
+    label: 'Total',
+    value: formatReceiptNumber(sale.netTotal),
+    bold: true,
+  });
+
+  rows.push({
+    label: 'Received',
+    value: formatReceiptNumber(sale.amountReceived),
+  });
+
+  rows.push({
+    label: 'Balance',
+    value: formatReceiptNumber(sale.balanceDue),
+  });
+
+  if (cfg.showCurrentBalance) {
+    const currentBal =
+      context?.partyCurrentBalance !== undefined
+        ? context.partyCurrentBalance
+        : sale.balanceDue;
+    rows.push({
+      label: 'Current Bal.',
+      value: formatReceiptNumber(currentBal),
+      bold: true,
+    });
+  }
+
+  return rows;
 }
 
 /**
- * Generates clean 3-inch (80mm continuous thermal roll) HTML receipt for TSC TE244.
+ * Generates Vyapar Theme-2 inspired Thermal Printer HTML receipt for KST Kalasurbhi Textile.
  */
-export function buildThermalReceiptHtml(sale: Sale, settings: ShopSettings): string {
-  const dateStr = new Date(sale.saleDate).toLocaleString('en-IN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+export function buildThermalReceiptHtml(
+  sale: Sale,
+  settings: ShopSettings,
+  context?: ReceiptRenderContext
+): string {
+  const cfg = getResolvedReceiptConfig(settings);
+  const { pageWidthMm, bodyWidthMm } = getReceiptWidthMm(cfg);
+  const baseFontPx = getReceiptFontSizePx(cfg);
+  const { dateText, timeText } = formatReceiptDateParts(sale.saleDate);
+  const totalQty = sale.items.reduce((acc, l) => acc + l.qty, 0);
+  const itemsGrossTotal = sale.items.reduce((acc, l) => acc + l.lineTotal, 0);
+  const summaryRows = buildReceiptSummaryRows(sale, cfg, context);
+
+  const placeOfSupply =
+    context?.placeOfSupply ||
+    (cfg.shopState ? cfg.shopState.replace(/^\d+-/, '').trim() : 'Maharashtra');
 
   const rowsHtml = sale.items
     .map((line, i) => {
-      const rateAfterDisc =
-        line.qty > 0 ? Math.round((line.lineTotal / line.qty) * 100) / 100 : line.unitPrice;
-      const meta = [line.barcode, line.sizeRange].filter(Boolean).join(' · ');
+      const descParts = [line.barcode, line.sizeRange ? `Size ${line.sizeRange}` : ''].filter(
+        Boolean
+      );
+      const mrpVal =
+        line.mrp ??
+        context?.itemMrpByBarcode?.[line.barcode.toUpperCase()] ??
+        0;
+      const showMrpLine = cfg.showMrp && mrpVal > 0;
+
       return `
-        <tr>
-          <td colspan="4" class="item-title">${i + 1}. ${escapeHtml(line.itemName)}
-            <span class="item-meta">(${escapeHtml(meta)})</span>
+        <tr class="item-row">
+          <td class="col-idx">${i + 1}</td>
+          <td class="col-name">
+            <div class="item-title">${escapeHtml(line.itemName)}</div>
+            ${
+              descParts.length > 0
+                ? `<div class="item-desc">${escapeHtml(descParts.join(' · '))}</div>`
+                : ''
+            }
+            ${showMrpLine ? `<div class="item-mrp">MRP: ${formatReceiptNumber(mrpVal)}</div>` : ''}
           </td>
-        </tr>
-        <tr class="item-nums">
-          <td>${line.qty} ${escapeHtml(line.unit)}</td>
-          <td class="r">${formatInr(line.unitPrice)}</td>
-          <td class="r">${line.discountAmount > 0 ? '-' + formatInr(line.discountAmount) : formatInr(rateAfterDisc)}</td>
-          <td class="r b">${formatInr(line.lineTotal)}</td>
+          <td class="col-qty">${formatReceiptNumber(line.qty)}</td>
+          <td class="col-price">${formatReceiptNumber(line.unitPrice)}</td>
+          <td class="col-amt">${formatReceiptNumber(line.lineTotal)}</td>
         </tr>`;
     })
     .join('');
 
-  const totalQty = sale.items.reduce((acc, l) => acc + l.qty, 0);
-  const change = Math.max(0, sale.amountReceived - sale.netTotal);
+  const summaryHtml = summaryRows
+    .map(
+      (row) => `
+      <tr class="${row.bold ? 'sum-bold' : ''}">
+        <td class="sum-spacer"></td>
+        <td class="sum-label">${escapeHtml(row.label)}</td>
+        <td class="sum-colon">:</td>
+        <td class="sum-val">${escapeHtml(row.value)}</td>
+      </tr>`
+    )
+    .join('');
 
   return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
 <style>
-  @page { size: 78mm auto; margin: 2mm 3mm; }
+  @page { size: ${pageWidthMm}mm auto; margin: 2mm 2.5mm; }
   * { box-sizing: border-box; }
   body {
-    width: 72mm;
+    width: ${bodyWidthMm}mm;
     margin: 0 auto;
-    font-family: 'Segoe UI', Arial, sans-serif;
-    font-size: 11px;
-    color: #000;
-    line-height: 1.3;
+    font-family: 'Segoe UI', Arial, Helvetica, sans-serif;
+    font-size: ${baseFontPx}px;
+    color: #111;
+    line-height: 1.38;
+    background: #fff;
   }
   .c { text-align: center; }
   .r { text-align: right; }
   .b { font-weight: 700; }
-  .shop-name { font-size: 15px; font-weight: 800; letter-spacing: 0.3px; }
-  .divider { border-top: 1px dashed #000; margin: 5px 0; }
-  table { width: 100%; border-collapse: collapse; }
-  th { font-size: 10px; border-bottom: 1px solid #000; padding: 2px 0; text-align: left; }
-  th.r { text-align: right; }
-  .item-title { padding-top: 3px; font-weight: 600; font-size: 11px; }
-  .item-meta { font-weight: 400; font-size: 9.5px; }
-  .item-nums td { padding-bottom: 3px; border-bottom: 1px dotted #ccc; font-size: 10.5px; }
-  .totals td { padding: 2px 0; font-size: 11px; }
-  .net-row td { font-size: 14px; font-weight: 800; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 4px 0; }
-  .badge { display: inline-block; border: 1px solid #000; padding: 1px 4px; font-size: 9px; font-weight: 700; margin-top: 2px; }
-  .footer { margin-top: 8px; font-size: 10px; text-align: center; }
+  .logo-wrap { margin: 2px auto 4px; text-align: center; }
+  .logo-img { width: 42mm; max-width: 78%; height: auto; display: inline-block; }
+  .shop-title-fallback { font-size: ${baseFontPx + 5}px; font-weight: 800; letter-spacing: 0.2px; }
+  .shop-meta { font-size: ${Math.max(8, baseFontPx - 0.8)}px; color: #111; line-height: 1.42; }
+  .dashed { border-top: 1px dashed #222; margin: 6px 0; }
+  .doc-title { font-size: ${baseFontPx + 1.2}px; font-weight: 700; text-align: center; margin: 4px 0 6px; }
+  .ws-badge {
+    display: inline-block;
+    border: 1px solid #111;
+    padding: 0.5px 5px;
+    font-size: ${Math.max(7.5, baseFontPx - 1.8)}px;
+    font-weight: 700;
+    margin-bottom: 4px;
+    letter-spacing: 0.4px;
+  }
+  .meta-table { width: 100%; border-collapse: collapse; margin-bottom: 4px; }
+  .meta-table td { vertical-align: top; padding: 0; font-size: ${Math.max(8.2, baseFontPx - 0.6)}px; line-height: 1.45; }
+  .meta-left { width: 60%; padding-right: 4px; }
+  .meta-right { width: 40%; text-align: right; white-space: nowrap; }
+  .items-table { width: 100%; border-collapse: collapse; }
+  .items-table thead th {
+    font-size: ${Math.max(8.5, baseFontPx - 0.3)}px;
+    font-weight: 700;
+    padding: 4px 2px;
+    border-top: 1px dashed #222;
+    border-bottom: 1px dashed #222;
+    text-align: left;
+  }
+  .items-table thead th.col-qty { text-align: center; }
+  .items-table thead th.col-price,
+  .items-table thead th.col-amt { text-align: right; }
+  .item-row td {
+    vertical-align: top;
+    padding: 4px 2px 3px;
+    font-size: ${Math.max(8.2, baseFontPx - 0.5)}px;
+  }
+  .col-idx { width: 7%; }
+  .col-name { width: 45%; }
+  .col-qty { width: 14%; text-align: center; white-space: nowrap; }
+  .col-price { width: 15%; text-align: right; white-space: nowrap; }
+  .col-amt { width: 19%; text-align: right; white-space: nowrap; }
+  .item-title { font-weight: 500; color: #111; }
+  .item-desc { font-style: italic; font-size: ${Math.max(7.5, baseFontPx - 1.4)}px; color: #333; margin-top: 1px; }
+  .item-mrp { font-size: ${Math.max(7.5, baseFontPx - 1.4)}px; color: #222; margin-top: 1px; }
+  .total-row td {
+    border-top: 1px dashed #222;
+    padding: 5px 2px 3px;
+    font-weight: 700;
+    font-size: ${Math.max(8.5, baseFontPx - 0.2)}px;
+  }
+  .summary-table { width: 100%; border-collapse: collapse; margin-top: 2px; }
+  .summary-table td {
+    padding: 1.5px 2px;
+    font-size: ${Math.max(8.2, baseFontPx - 0.5)}px;
+    line-height: 1.38;
+  }
+  .sum-spacer { width: 14%; }
+  .sum-label { width: 44%; text-align: left; }
+  .sum-colon { width: 6%; text-align: center; }
+  .sum-val { width: 36%; text-align: right; white-space: nowrap; }
+  .sum-bold td { font-weight: 700; }
+  .remarks { margin-top: 6px; font-size: ${Math.max(8, baseFontPx - 1)}px; border-top: 1px dashed #999; padding-top: 4px; }
+  .footer { margin-top: 8px; text-align: center; font-size: ${Math.max(8, baseFontPx - 1)}px; color: #222; }
 </style>
 </head>
 <body>
   <div class="c">
-    <div class="shop-name">${escapeHtml(settings.shopName.toUpperCase())}</div>
-    ${settings.shopAddress ? `<div>${escapeHtml(settings.shopAddress)}</div>` : ''}
-    ${settings.shopPhone ? `<div>Ph: ${escapeHtml(settings.shopPhone)}</div>` : ''}
-    ${sale.pricingMode === 'WHOLESALE' ? `<div class="badge">WHOLESALE BILL</div>` : ''}
+    ${
+      cfg.showLogo
+        ? `<div class="logo-wrap"><img class="logo-img" src="${KST_LOGO_DATA_URI}" alt="${escapeHtml(settings.shopName)}" /></div>`
+        : `<div class="shop-title-fallback">${escapeHtml(settings.shopName)}</div>`
+    }
+    <div class="shop-meta">
+      ${settings.shopAddress ? `<div>${escapeHtml(settings.shopAddress)}</div>` : ''}
+      ${cfg.shopState ? `<div>State: ${escapeHtml(cfg.shopState)}</div>` : ''}
+      ${settings.shopPhone ? `<div>Ph.No.: ${escapeHtml(settings.shopPhone)}</div>` : ''}
+      ${cfg.shopEmail ? `<div>Email: ${escapeHtml(cfg.shopEmail)}</div>` : ''}
+    </div>
   </div>
-  <div class="divider"></div>
-  <table>
-    <tr><td><b>Bill No:</b> #${escapeHtml(sale.invoiceNo)}</td><td class="r">${escapeHtml(dateStr)}</td></tr>
-    <tr><td colspan="2"><b>Customer:</b> ${escapeHtml(sale.customerName)}${sale.customerMobile ? ` (${escapeHtml(sale.customerMobile)})` : ''}</td></tr>
+
+  <div class="dashed"></div>
+
+  <div class="doc-title">${escapeHtml(cfg.receiptTitle || 'Tax Invoice')}</div>
+  ${sale.pricingMode === 'WHOLESALE' ? `<div class="c"><span class="ws-badge">WHOLESALE BILL</span></div>` : ''}
+
+  <table class="meta-table">
+    <tr>
+      <td class="meta-left">
+        <div class="b">${escapeHtml(sale.customerName)}</div>
+        ${sale.customerMobile ? `<div>Ph. No.: ${escapeHtml(sale.customerMobile)}</div>` : ''}
+        ${
+          context?.customerAddress
+            ? `<div class="b">Bill To:</div><div>${escapeHtml(context.customerAddress)}</div>`
+            : ''
+        }
+        ${
+          cfg.showPlaceOfSupply && placeOfSupply
+            ? `<div class="b">Place of Supply:</div><div>${escapeHtml(placeOfSupply)}</div>`
+            : ''
+        }
+      </td>
+      <td class="meta-right">
+        <div>Date: ${escapeHtml(dateText)}</div>
+        <div>Time: ${escapeHtml(timeText)}</div>
+        <div>Invoice No.: ${escapeHtml(sale.invoiceNo)}</div>
+      </td>
+    </tr>
   </table>
-  <div class="divider"></div>
-  <table>
+
+  <table class="items-table">
     <thead>
       <tr>
-        <th>Qty</th>
-        <th class="r">Rate</th>
-        <th class="r">Disc/Net</th>
-        <th class="r">Amt</th>
+        <th class="col-idx">#</th>
+        <th class="col-name">Name</th>
+        <th class="col-qty">Qty</th>
+        <th class="col-price">Price</th>
+        <th class="col-amt">Amount</th>
       </tr>
     </thead>
-    <tbody>${rowsHtml}</tbody>
+    <tbody>
+      ${rowsHtml}
+      <tr class="total-row">
+        <td colspan="2">Total</td>
+        <td class="col-qty">${formatReceiptNumber(totalQty)}</td>
+        <td></td>
+        <td class="col-amt">${formatReceiptNumber(itemsGrossTotal)}</td>
+      </tr>
+    </tbody>
   </table>
-  <div class="divider"></div>
-  <table class="totals">
-    <tr><td>Items: ${sale.items.length} | Total Qty: ${totalQty}</td><td class="r">${formatInr(sale.subtotal)}</td></tr>
-    ${sale.itemDiscountTotal > 0 ? `<tr><td>Item Discount</td><td class="r">-${formatInr(sale.itemDiscountTotal)}</td></tr>` : ''}
-    ${sale.billDiscountAmount > 0 ? `<tr><td>Bill Discount</td><td class="r">-${formatInr(sale.billDiscountAmount)}</td></tr>` : ''}
-    ${sale.additionalCharges > 0 ? `<tr><td>Additional Charges</td><td class="r">+${formatInr(sale.additionalCharges)}</td></tr>` : ''}
-    <tr class="net-row"><td>NET PAYABLE</td><td class="r">${formatInr(sale.netTotal)}</td></tr>
-    <tr><td>Paid (${escapeHtml(sale.paymentMode)})</td><td class="r">${formatInr(sale.amountReceived)}</td></tr>
-    ${change > 0 ? `<tr><td>Change Returned</td><td class="r">${formatInr(change)}</td></tr>` : ''}
-    ${sale.balanceDue > 0 ? `<tr><td class="b">Balance Due (Credit)</td><td class="r b">${formatInr(sale.balanceDue)}</td></tr>` : ''}
+
+  <table class="summary-table">
+    <tbody>
+      ${summaryHtml}
+    </tbody>
   </table>
-  ${sale.remarks ? `<div class="divider"></div><div><b>Note:</b> ${escapeHtml(sale.remarks)}</div>` : ''}
-  <div class="footer">${escapeHtml(settings.receiptFooter)}</div>
+
+  ${sale.remarks ? `<div class="remarks"><b>Note:</b> ${escapeHtml(sale.remarks)}</div>` : ''}
+  ${settings.receiptFooter ? `<div class="footer">${escapeHtml(settings.receiptFooter)}</div>` : ''}
 </body>
 </html>`;
 }
 
 /**
- * Generates HTML pages sized for True-Ally 4" 2-Up Direct Thermal roll (50mm W x 38mm H per label).
+ * Generates HTML pages sized for True-Ally 4" 2-Up Direct Thermal roll (50mm W x 38mm H per label),
+ * matching the KALASURBHI TEXTILE garment tag design (serif header, item + size, underlined MRP,
+ * bars-only Code 128 barcode, and 3 underlined exchange/refund policy lines).
  */
 export function buildTwoUpStickerHtml(
   tags: ExpandableTag[],
   settings: ShopSettings,
   calibration?: LabelCalibration
 ): string {
-  const cal = calibration ?? settings.labelCalibration;
+  const cal = getResolvedLabelCalibration(settings, calibration);
   const cols = Math.max(1, cal.columns || 2);
   const pageWidthMm =
     cal.marginLeftMm * 2 + cal.labelWidthMm * cols + cal.colGapMm * Math.max(0, cols - 1);
@@ -186,6 +541,10 @@ export function buildTwoUpStickerHtml(
     rows.push(tags.slice(i, i + cols));
   }
 
+  const policyLines = cal.showPolicyLines
+    ? [cal.policyLine1, cal.policyLine2, cal.policyLine3].filter((l) => Boolean(l && l.trim()))
+    : [];
+
   const rowsHtml = rows
     .map((pair) => {
       const cells = Array.from({ length: cols })
@@ -194,19 +553,27 @@ export function buildTwoUpStickerHtml(
           if (!t) {
             return `<div class="label empty"></div>`;
           }
-          const barcodeUri = renderCode128SvgDataUri(t.barcode);
-          const priceDisplay = formatInr(t.retailPrice);
-          const mrpDisplay = t.mrp > t.retailPrice ? `MRP ${formatInr(t.mrp)}` : '';
+          const barcodeUri = renderCode128SvgDataUri(t.barcode, {
+            displayValue: false,
+            height: 36,
+            width: 1.8,
+          });
+          const titleLine = formatStickerTitleLine(t, cal.showSize);
+          const mrpLine = formatStickerMrpLine(t, cal.showMrp);
+
           return `
             <div class="label">
-              ${cal.showShopName ? `<div class="shop">${escapeHtml(settings.shopName)}</div>` : ''}
-              <div class="name">${escapeHtml(t.itemName)}</div>
-              <div class="meta-row">
-                ${cal.showSize ? `<span class="size">SIZE: ${escapeHtml(t.sizeRange || 'FREE')}</span>` : '<span></span>'}
-                <span class="price">${priceDisplay}</span>
-              </div>
-              ${cal.showMrp && mrpDisplay ? `<div class="mrp">${escapeHtml(mrpDisplay)}</div>` : ''}
-              <img class="bc" src="${barcodeUri}" alt="${escapeHtml(t.barcode)}" />
+              ${cal.showShopName ? `<div class="shop">${escapeHtml(settings.shopName.toUpperCase())}</div>` : ''}
+              <div class="item-line">${escapeHtml(titleLine)}</div>
+              <div class="mrp-wrap"><span class="mrp-line">${escapeHtml(mrpLine)}</span></div>
+              <div class="bc-wrap"><img class="bc" src="${barcodeUri}" alt="${escapeHtml(t.barcode)}" /></div>
+              ${
+                policyLines.length > 0
+                  ? `<div class="policies">${policyLines
+                      .map((line) => `<div class="policy-line"><span>${escapeHtml(line)}</span></div>`)
+                      .join('')}</div>`
+                  : ''
+              }
             </div>`;
         })
         .join('');
@@ -227,7 +594,6 @@ export function buildTwoUpStickerHtml(
   html, body {
     margin: 0;
     padding: 0;
-    font-family: 'Segoe UI', Arial, sans-serif;
     color: #000;
     background: #fff;
   }
@@ -246,47 +612,86 @@ export function buildTwoUpStickerHtml(
   .row:last-child { page-break-after: auto; break-after: auto; }
   .label {
     width: ${cal.labelWidthMm}mm;
-    height: ${cal.labelHeightMm - 1}mm;
-    padding: 1.5mm 2mm;
+    height: ${cal.labelHeightMm - 0.5}mm;
+    padding: 1.8mm 0.8mm 1.2mm;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
+    align-items: center;
     text-align: center;
     overflow: hidden;
   }
   .label.empty { visibility: hidden; }
   .shop {
-    font-size: 7pt;
-    font-weight: 800;
-    letter-spacing: 0.3px;
+    width: 100%;
+    font-family: 'Times New Roman', Georgia, Cambria, serif;
+    font-size: 11.8pt;
+    font-weight: 700;
+    letter-spacing: -0.15px;
+    line-height: 1.02;
     text-transform: uppercase;
     white-space: nowrap;
     overflow: hidden;
   }
-  .name {
-    font-size: 8pt;
+  .item-line {
+    width: 100%;
+    font-family: 'Times New Roman', Georgia, Cambria, serif;
+    font-size: 9.6pt;
     font-weight: 700;
-    line-height: 1.1;
+    line-height: 1.05;
+    text-transform: uppercase;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .meta-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    font-size: 7.5pt;
-    padding: 0 1mm;
-  }
-  .size { font-weight: 700; border: 0.8pt solid #000; padding: 0 1.2mm; font-size: 6.8pt; }
-  .price { font-weight: 800; font-size: 9pt; }
-  .mrp { font-size: 6.5pt; text-decoration: line-through; color: #333; line-height: 1; }
-  .bc {
+  .mrp-wrap {
     width: 100%;
-    max-height: 14.5mm;
-    object-fit: contain;
+    line-height: 1.02;
+  }
+  .mrp-line {
+    font-family: 'Arial Black', 'Segoe UI', Arial, sans-serif;
+    font-size: 10.8pt;
+    font-weight: 900;
+    border-bottom: 1.3pt solid #000;
+    padding-bottom: 0.2mm;
+    display: inline-block;
+    letter-spacing: 0.1px;
+  }
+  .bc-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 0.4mm 0;
+  }
+  .bc {
+    width: 66%;
+    height: 7.8mm;
+    object-fit: fill;
     display: block;
-    margin: 0 auto;
+  }
+  .policies {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.7mm;
+  }
+  .policy-line {
+    width: 100%;
+    font-family: 'Bookman Old Style', Georgia, 'Times New Roman', serif;
+    font-size: 7.1pt;
+    font-weight: 900;
+    line-height: 1.08;
+    letter-spacing: -0.35px;
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .policy-line span {
+    border-bottom: 1.1pt solid #000;
+    padding-bottom: 0.15mm;
+    display: inline-block;
   }
 </style>
 </head>
@@ -296,17 +701,18 @@ export function buildTwoUpStickerHtml(
 
 /**
  * Generates raw TSPL-EZ commands for TSC TE244 (203 DPI = 8 dots/mm)
- * calibrated for 2-up 50mm W x 38mm H Direct Thermal labels.
+ * calibrated for 2-up 50mm W x 38mm H Direct Thermal garment tags.
  */
 export function buildTsplStickerScript(
   tags: ExpandableTag[],
   settings: ShopSettings,
   calibration?: LabelCalibration
 ): string {
-  const cal = calibration ?? settings.labelCalibration;
+  const cal = getResolvedLabelCalibration(settings, calibration);
   const dotsPerMm = 8; // TSC TE244 = 203 DPI
   const totalWidthMm =
     cal.marginLeftMm * 2 + cal.labelWidthMm * 2 + cal.colGapMm;
+  const labelWidthDots = Math.round(cal.labelWidthMm * dotsPerMm);
 
   const lines: string[] = [
     `SIZE ${totalWidthMm} mm,${cal.labelHeightMm} mm`,
@@ -319,6 +725,8 @@ export function buildTsplStickerScript(
   ];
 
   const safeTspl = (s: string) => s.replace(/"/g, "'").replace(/₹/g, 'Rs.');
+  const centerX = (baseX: number, textLen: number, charWidthDots: number) =>
+    Math.max(baseX + 8, Math.round(baseX + (labelWidthDots - textLen * charWidthDots) / 2));
 
   for (let i = 0; i < tags.length; i += 2) {
     lines.push('CLS');
@@ -329,30 +737,44 @@ export function buildTsplStickerScript(
         cal.marginLeftMm +
         cal.offsetXmm +
         colIdx * (cal.labelWidthMm + cal.colGapMm);
-      const xDots = Math.max(0, Math.round((baseXmm + 2) * dotsPerMm));
+      const baseX = Math.max(0, Math.round(baseXmm * dotsPerMm));
       const yBase = Math.max(0, Math.round(cal.offsetYmm * dotsPerMm));
 
       if (cal.showShopName) {
-        lines.push(
-          `TEXT ${xDots},${yBase + 14},"2",0,1,1,"${safeTspl(settings.shopName.slice(0, 22).toUpperCase())}"`
-        );
+        const shopTxt = safeTspl(settings.shopName.slice(0, 22).toUpperCase());
+        const x = centerX(baseX, shopTxt.length, 16);
+        lines.push(`TEXT ${x},${yBase + 16},"3",0,1,1,"${shopTxt}"`);
       }
+
+      const itemTxt = safeTspl(formatStickerTitleLine(tag, cal.showSize).slice(0, 26));
+      const itemX = centerX(baseX, itemTxt.length, 12);
+      lines.push(`TEXT ${itemX},${yBase + 48},"2",0,1,1,"${itemTxt}"`);
+
+      const mrpTxt = safeTspl(formatStickerMrpLine(tag, cal.showMrp));
+      const mrpWidth = mrpTxt.length * 16;
+      const mrpX = centerX(baseX, mrpTxt.length, 16);
+      lines.push(`TEXT ${mrpX},${yBase + 76},"3",0,1,1,"${mrpTxt}"`);
+      lines.push(`BAR ${mrpX},${yBase + 104},${Math.min(labelWidthDots - 16, mrpWidth)},3`);
+
+      // Code 128 barcode without human-readable digits underneath (readable = 0)
+      const bcX = baseX + Math.round(labelWidthDots * 0.16);
       lines.push(
-        `TEXT ${xDots},${yBase + 42},"2",0,1,1,"${safeTspl(tag.itemName.slice(0, 22))}"`
+        `BARCODE ${bcX},${yBase + 116},"128",62,0,0,2,4,"${safeTspl(tag.barcode)}"`
       );
-      const sizeText = cal.showSize ? `SZ:${tag.sizeRange || 'FREE'}` : '';
-      const rateText = `Rs.${Math.round(tag.retailPrice)}`;
-      lines.push(
-        `TEXT ${xDots},${yBase + 72},"2",0,1,1,"${safeTspl(`${sizeText}  ${rateText}`.trim())}"`
-      );
-      if (cal.showMrp && tag.mrp > tag.retailPrice) {
-        lines.push(
-          `TEXT ${xDots},${yBase + 100},"1",0,1,1,"MRP Rs.${Math.round(tag.mrp)}"`
+
+      if (cal.showPolicyLines) {
+        const policyRows = [cal.policyLine1, cal.policyLine2, cal.policyLine3].filter((p) =>
+          Boolean(p && p.trim())
         );
+        policyRows.forEach((pLine, pIdx) => {
+          const pTxt = safeTspl(pLine.trim().toUpperCase().slice(0, 36));
+          const pWidth = pTxt.length * 9;
+          const pX = centerX(baseX, pTxt.length, 9);
+          const pY = yBase + 190 + pIdx * 32;
+          lines.push(`TEXT ${pX},${pY},"1",0,1,1,"${pTxt}"`);
+          lines.push(`BAR ${pX},${pY + 18},${Math.min(labelWidthDots - 12, pWidth)},2`);
+        });
       }
-      lines.push(
-        `BARCODE ${xDots},${yBase + 125},"128",88,1,0,2,4,"${safeTspl(tag.barcode)}"`
-      );
     });
     lines.push('PRINT 1,1');
   }

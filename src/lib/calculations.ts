@@ -118,6 +118,7 @@ export function computeBillSummary(bill: PosBillTab): BillSummary {
       qty: line.qty,
       unit: line.unit,
       unitPrice: line.unitPrice,
+      mrp: line.mrp ?? line.retailPrice,
       discountValue: line.discountValue,
       discountType: line.discountType,
       discountAmount,

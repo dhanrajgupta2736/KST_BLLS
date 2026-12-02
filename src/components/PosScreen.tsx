@@ -179,6 +179,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         retailDefaultDiscType: item.defaultDiscountType,
         wholesalePrice: item.wholesalePrice,
         purchasePrice: item.purchasePrice,
+        mrp: item.mrp,
         customRateOverride: false,
         customDiscountOverride: false,
         unitPrice: resolved.unitPrice,
@@ -359,7 +360,18 @@ export const PosScreen: React.FC<PosScreenProps> = ({
       const notes: string[] = [`Saved #${saved.invoiceNo}`];
 
       if (andPrint) {
-        const res = await printReceipt(saved, data.settings, true);
+        const party = saved.partyId ? data.parties.find((p) => p.id === saved.partyId) : undefined;
+        const itemMrpByBarcode: Record<string, number> = {};
+        for (const it of data.items) {
+          itemMrpByBarcode[it.barcode.toUpperCase()] = it.mrp;
+        }
+        const res = await printReceipt(saved, data.settings, true, {
+          customerAddress: party?.address,
+          partyCurrentBalance: party
+            ? round2(party.currentBalance + saved.balanceDue)
+            : saved.balanceDue,
+          itemMrpByBarcode,
+        });
         if (!res.success && res.failureReason) {
           notes.push(`Print: ${res.failureReason}`);
         } else {
