@@ -650,7 +650,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
           <h3 className="text-sm font-bold text-slate-900">Future Modules (Schema Ready)</h3>
           <ul className="text-xs text-slate-600 space-y-1">
-            <li>• <b>Phase 1.5 — Custom Returns / Exchanges:</b> Waiting on your custom garment return rules.</li>
+            <li>• <b>Phase 1.5 — Garment Exchanges (Active):</b> 48-hour exchange bills, no-refund lower-value exchanges &amp; automatic ± stock adjustment.</li>
             <li>• <b>Phase 2 (2–3 yrs) — GST Billing:</b> Dormant `tax_rate` & `enable_gst` ready (`OFF`).</li>
             <li>• <b>Phase 2 (2–3 yrs) — Loyalty & Estimates:</b> Dormant `loyalty_points` & `doc_type` ready (`OFF`).</li>
           </ul>

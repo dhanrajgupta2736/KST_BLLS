@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ArrowLeftRight,
   CheckCircle2,
   Download,
   Eye,
@@ -15,14 +16,25 @@ import { formatDateTimeShort, formatInr, toLocalDateInputValue } from '../lib/fo
 import { printReceipt } from '../lib/printerBridge';
 import { formatBillWhatsAppMessage, sendWhatsAppSmart } from '../lib/whatsappClient';
 import { ReceiptPreviewCard } from './ReceiptPreviewCard';
+import { ExchangeModal } from './ExchangeModal';
 import type { ReceiptRenderContext } from '../lib/printLayouts';
+import {
+  buildReturnableLines,
+  getExchangeRefInvoiceNo,
+  isSaleAnExchange,
+} from '../lib/exchange';
 
 interface SalesPageProps {
   data: AppDataSnapshot;
   onCollectPayment: (payment: Omit<PaymentRecord, 'id'>) => Promise<void>;
+  onSaveSale: (sale: Omit<Sale, 'id' | 'invoiceNo'>) => Promise<Sale>;
 }
 
-export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) => {
+export const SalesPage: React.FC<SalesPageProps> = ({
+  data,
+  onCollectPayment,
+  onSaveSale,
+}) => {
   const today = toLocalDateInputValue();
   const [datePreset, setDatePreset] = React.useState<'TODAY' | 'MONTH' | 'ALL' | 'CUSTOM'>('ALL');
   const [fromDate, setFromDate] = React.useState(today);
@@ -34,6 +46,8 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
   const [collectSale, setCollectSale] = React.useState<Sale | null>(null);
   const [collectAmount, setCollectAmount] = React.useState('');
   const [collectMode, setCollectMode] = React.useState<'CASH' | 'PHONEPE' | 'BANK'>('CASH');
+  const [exchangeModalOpen, setExchangeModalOpen] = React.useState(false);
+  const [exchangeTargetSale, setExchangeTargetSale] = React.useState<Sale | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
 
   const itemMrpByBarcode = React.useMemo(() => {
@@ -108,13 +122,25 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-bold text-slate-900">Sale Invoices</h1>
-        <button
-          type="button"
-          onClick={() => exportSalesToExcel(filtered)}
-          className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
-        >
-          <Download className="w-4 h-4" /> Export Excel
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setExchangeTargetSale(null);
+              setExchangeModalOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+          >
+            <ArrowLeftRight className="w-4 h-4" /> New Exchange
+          </button>
+          <button
+            type="button"
+            onClick={() => exportSalesToExcel(filtered)}
+            className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-4 h-4" /> Export Excel
+          </button>
+        </div>
       </div>
 
       {toast && (
@@ -210,99 +236,149 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
                   </td>
                 </tr>
               ) : (
-                filtered.map((sale) => (
-                  <tr key={sale.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-3 text-slate-600">{formatDateTimeShort(sale.saleDate)}</td>
-                    <td className="py-2.5 px-3 font-bold text-slate-900">#{sale.invoiceNo}</td>
-                    <td className="py-2.5 px-3">
-                      <span className="font-semibold text-slate-800">{sale.customerName}</span>
-                      {sale.customerMobile && (
-                        <span className="text-slate-500 ml-1">({sale.customerMobile})</span>
-                      )}
-                      {sale.pricingMode === 'WHOLESALE' && (
-                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                          WS
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600">{sale.paymentMode}</td>
-                    <td className="py-2.5 px-3 text-right font-bold text-slate-900">
-                      {formatInr(sale.netTotal)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-semibold text-rose-600">
-                      {formatInr(sale.balanceDue)}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      {sale.balanceDue <= 0 ? (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">
-                          Paid
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
-                          Due
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        {sale.balanceDue > 0 && (
+                filtered.map((sale) => {
+                  const isExch = isSaleAnExchange(sale);
+                  const refInvoiceNo = isExch ? getExchangeRefInvoiceNo(sale) : null;
+                  const returnableLines = !isExch
+                    ? buildReturnableLines(sale, data.sales)
+                    : [];
+                  const totalReturnableLeft = returnableLines.reduce(
+                    (sum, l) => sum + l.maxReturnableQty,
+                    0
+                  );
+                  const totalAlreadyExchanged = returnableLines.reduce(
+                    (sum, l) => sum + Math.max(0, l.sourceLine.qty - l.maxReturnableQty),
+                    0
+                  );
+                  const canExchange = !isExch && totalReturnableLeft > 0;
+
+                  return (
+                    <tr key={sale.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-3 text-slate-600">{formatDateTimeShort(sale.saleDate)}</td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-900">#{sale.invoiceNo}</span>
+                          {isExch && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                              EXCHANGE{refInvoiceNo ? ` · Ref #${refInvoiceNo}` : ''}
+                            </span>
+                          )}
+                          {!isExch && totalAlreadyExchanged > 0 && totalReturnableLeft === 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
+                              Exchanged
+                            </span>
+                          )}
+                          {!isExch && totalAlreadyExchanged > 0 && totalReturnableLeft > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                              Part Exch.
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="font-semibold text-slate-800">{sale.customerName}</span>
+                        {sale.customerMobile && (
+                          <span className="text-slate-500 ml-1">({sale.customerMobile})</span>
+                        )}
+                        {sale.pricingMode === 'WHOLESALE' && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                            WS
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600">{sale.paymentMode}</td>
+                      <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+                        {formatInr(sale.netTotal)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-rose-600">
+                        {formatInr(sale.balanceDue)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {sale.balanceDue <= 0 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">
+                            Paid
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
+                            Due
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {canExchange && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExchangeTargetSale(sale);
+                                setExchangeModalOpen(true);
+                              }}
+                              title="Exchange garments from this bill"
+                              aria-label={`Exchange Invoice #${sale.invoiceNo}`}
+                              className="p-1.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 cursor-pointer"
+                            >
+                              <ArrowLeftRight className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {sale.balanceDue > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCollectSale(sale);
+                                setCollectAmount(String(sale.balanceDue));
+                              }}
+                              title="Collect Balance Payment"
+                              className="p-1.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                            >
+                              <Wallet className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
-                              setCollectSale(sale);
-                              setCollectAmount(String(sale.balanceDue));
+                              setSelectedSale(sale);
+                              setModalTab('RECEIPT');
                             }}
-                            title="Collect Balance Payment"
+                            title="View Thermal Receipt & Details"
+                            aria-label={`View Invoice #${sale.invoiceNo}`}
+                            className="p-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await printReceipt(
+                                sale,
+                                data.settings,
+                                true,
+                                getReceiptContext(sale)
+                              );
+                              notify(
+                                res.success
+                                  ? `Reprinted Bill #${sale.invoiceNo}`
+                                  : `Print issue: ${res.failureReason || 'Check printer'}`
+                              );
+                            }}
+                            title="Reprint Receipt"
+                            aria-label={`Reprint Invoice #${sale.invoiceNo}`}
+                            className="p-1.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void shareOnWhatsApp(sale)}
+                            title="Send Bill on WhatsApp"
                             className="p-1.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
                           >
-                            <Wallet className="w-3.5 h-3.5" />
+                            <MessageCircle className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedSale(sale);
-                            setModalTab('RECEIPT');
-                          }}
-                          title="View Thermal Receipt & Details"
-                          aria-label={`View Invoice #${sale.invoiceNo}`}
-                          className="p-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const res = await printReceipt(
-                              sale,
-                              data.settings,
-                              true,
-                              getReceiptContext(sale)
-                            );
-                            notify(
-                              res.success
-                                ? `Reprinted Bill #${sale.invoiceNo}`
-                                : `Print issue: ${res.failureReason || 'Check printer'}`
-                            );
-                          }}
-                          title="Reprint Receipt"
-                          aria-label={`Reprint Invoice #${sale.invoiceNo}`}
-                          className="p-1.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 cursor-pointer"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void shareOnWhatsApp(sale)}
-                          title="Send Bill on WhatsApp"
-                          className="p-1.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -398,16 +474,27 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {selectedSale.items.map((l, idx) => (
-                      <tr key={idx}>
-                        <td className="py-1.5 px-2">
-                          <b>{l.itemName}</b> <span className="text-slate-500">({l.barcode} · {l.sizeRange})</span>
-                        </td>
-                        <td className="py-1.5 px-2 text-center">{l.qty} {l.unit}</td>
-                        <td className="py-1.5 px-2 text-right">{formatInr(l.unitPrice)}</td>
-                        <td className="py-1.5 px-2 text-right font-bold">{formatInr(l.lineTotal)}</td>
-                      </tr>
-                    ))}
+                    {selectedSale.items.map((l, idx) => {
+                      const isRet = Boolean(l.isReturnLine || l.qty < 0);
+                      return (
+                        <tr key={idx} className={isRet ? 'bg-amber-50/50' : ''}>
+                          <td className="py-1.5 px-2">
+                            <b>{l.itemName}</b>{' '}
+                            <span className="text-slate-500">({l.barcode} · {l.sizeRange})</span>
+                            {isRet && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                RETURNED (+Stock)
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2 text-center">{l.qty} {l.unit}</td>
+                          <td className="py-1.5 px-2 text-right">{formatInr(l.unitPrice)}</td>
+                          <td className={`py-1.5 px-2 text-right font-bold ${isRet ? 'text-amber-800' : ''}`}>
+                            {formatInr(l.lineTotal)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
 
@@ -511,6 +598,26 @@ export const SalesPage: React.FC<SalesPageProps> = ({ data, onCollectPayment }) 
             </div>
           </form>
         </div>
+      )}
+
+      {/* Garment Exchange Modal */}
+      {exchangeModalOpen && (
+        <ExchangeModal
+          data={data}
+          initialSale={exchangeTargetSale}
+          onClose={() => {
+            setExchangeModalOpen(false);
+            setExchangeTargetSale(null);
+          }}
+          onSaveExchange={onSaveSale}
+          onComplete={(saved, printed) => {
+            setExchangeModalOpen(false);
+            setExchangeTargetSale(null);
+            notify(
+              `Saved Exchange #${saved.invoiceNo} (Net ${formatInr(saved.netTotal)})${printed ? ' · Printed' : ''}`
+            );
+          }}
+        />
       )}
     </div>
   );

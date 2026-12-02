@@ -13,6 +13,7 @@ import type {
   TagQueueEntry,
 } from '../types';
 import { round2 } from './calculations';
+import { getExchangeRefInvoiceNo } from './exchange';
 
 const LOCAL_STORAGE_KEY = 'kst_bills_data_v1';
 const SUPABASE_CONFIG_KEY = 'kst_bills_supabase_cfg_v1';
@@ -333,12 +334,13 @@ export async function loadSnapshot(): Promise<AppDataSnapshot> {
   const saleItemsBySale = new Map<string, SaleLineInput[]>();
   for (const row of saleItemsRes.data ?? []) {
     const list = saleItemsBySale.get(row.sale_id) ?? [];
+    const qtyNum = Number(row.qty);
     list.push({
       itemId: row.item_id ?? undefined,
       barcode: row.barcode,
       itemName: row.item_name,
       sizeRange: row.size_range ?? '',
-      qty: Number(row.qty),
+      qty: qtyNum,
       unit: row.unit,
       unitPrice: Number(row.unit_price),
       discountValue: Number(row.discount_value),
@@ -346,6 +348,7 @@ export async function loadSnapshot(): Promise<AppDataSnapshot> {
       discountAmount: Number(row.discount_amount),
       lineTotal: Number(row.line_total),
       purchasePriceSnapshot: Number(row.purchase_price_snapshot),
+      isReturnLine: qtyNum < 0,
     });
     saleItemsBySale.set(row.sale_id, list);
   }
@@ -438,29 +441,56 @@ export async function loadSnapshot(): Promise<AppDataSnapshot> {
       notes: p.notes ?? '',
       createdAt: p.created_at,
     })),
-    sales: (salesRes.data ?? []).map((row) => ({
-      id: row.id,
-      docType: row.doc_type,
-      invoiceNo: row.invoice_no,
-      saleDate: row.sale_date,
-      partyId: row.party_id ?? undefined,
-      customerName: row.customer_name,
-      customerMobile: row.customer_mobile ?? '',
-      pricingMode: row.pricing_mode,
-      subtotal: Number(row.subtotal),
-      itemDiscountTotal: Number(row.item_discount_total),
-      billDiscountValue: Number(row.bill_discount_value),
-      billDiscountType: row.bill_discount_type,
-      billDiscountAmount: Number(row.bill_discount_amount),
-      additionalCharges: Number(row.additional_charges),
-      netTotal: Number(row.net_total),
-      amountReceived: Number(row.amount_received),
-      balanceDue: Number(row.balance_due),
-      paymentMode: row.payment_mode,
-      paymentSplit: row.payment_split ?? [],
-      remarks: row.remarks ?? '',
-      items: saleItemsBySale.get(row.id) ?? [],
-    })),
+    sales: (salesRes.data ?? []).map((row) => {
+      const items = saleItemsBySale.get(row.id) ?? [];
+      const refNo = getExchangeRefInvoiceNo({ remarks: row.remarks ?? '' });
+      const isEx = Boolean(refNo) || items.some((l) => l.isReturnLine || l.qty < 0);
+      const returnedTotal = isEx
+        ? round2(
+            items
+              .filter((l) => l.isReturnLine || l.qty < 0)
+              .reduce((sum, l) => sum + Math.abs(l.lineTotal), 0)
+          )
+        : undefined;
+      const newItemsTotal = isEx
+        ? round2(
+            items
+              .filter((l) => !(l.isReturnLine || l.qty < 0))
+              .reduce((sum, l) => sum + l.lineTotal, 0)
+          )
+        : undefined;
+      return {
+        id: row.id,
+        docType: row.doc_type,
+        invoiceNo: row.invoice_no,
+        saleDate: row.sale_date,
+        partyId: row.party_id ?? undefined,
+        customerName: row.customer_name,
+        customerMobile: row.customer_mobile ?? '',
+        pricingMode: row.pricing_mode,
+        subtotal: Number(row.subtotal),
+        itemDiscountTotal: Number(row.item_discount_total),
+        billDiscountValue: Number(row.bill_discount_value),
+        billDiscountType: row.bill_discount_type,
+        billDiscountAmount: Number(row.bill_discount_amount),
+        additionalCharges: Number(row.additional_charges),
+        netTotal: Number(row.net_total),
+        amountReceived: Number(row.amount_received),
+        balanceDue: Number(row.balance_due),
+        paymentMode: row.payment_mode,
+        paymentSplit: row.payment_split ?? [],
+        remarks: row.remarks ?? '',
+        items,
+        ...(isEx
+          ? {
+              isExchange: true,
+              exchangeOfInvoiceNo: refNo ?? undefined,
+              returnedTotal,
+              newItemsTotal,
+            }
+          : {}),
+      };
+    }),
     purchases: (purchasesRes.data ?? []).map((row) => ({
       id: row.id,
       purchaseNo: row.purchase_no,

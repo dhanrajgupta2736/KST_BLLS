@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ArrowLeftRight,
   CheckCircle2,
   MessageCircle,
   Plus,
@@ -30,6 +31,7 @@ import {
 import { formatInr, toLocalDateTimeInputValue } from '../lib/format';
 import { printReceipt } from '../lib/printerBridge';
 import { formatBillWhatsAppMessage, sendWhatsAppSmart } from '../lib/whatsappClient';
+import { ExchangeModal } from './ExchangeModal';
 
 interface PosScreenProps {
   data: AppDataSnapshot;
@@ -87,6 +89,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
     data.settings.whatsappAutoSend
   );
   const [saving, setSaving] = React.useState(false);
+  const [exchangeModalOpen, setExchangeModalOpen] = React.useState(false);
   const [toast, setToast] = React.useState<string | null>(null);
   const [receivedTouched, setReceivedTouched] = React.useState<Record<string, boolean>>({});
 
@@ -523,6 +526,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
 
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (exchangeModalOpen) return;
       if (modalMode) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -628,6 +632,13 @@ export const PosScreen: React.FC<PosScreenProps> = ({
           className="px-3 py-1 rounded border border-[#dde3ec] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer shrink-0"
         >
           <Plus className="w-3.5 h-3.5" /> New Bill [Ctrl+T]
+        </button>
+        <button
+          type="button"
+          onClick={() => setExchangeModalOpen(true)}
+          className="px-3 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-900 flex items-center gap-1.5 cursor-pointer shrink-0"
+        >
+          <ArrowLeftRight className="w-3.5 h-3.5" /> Exchange Bill
         </button>
 
         {toast && (
@@ -1324,6 +1335,24 @@ export const PosScreen: React.FC<PosScreenProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {exchangeModalOpen && (
+        <ExchangeModal
+          data={data}
+          onClose={() => {
+            setExchangeModalOpen(false);
+            setTimeout(() => scanRef.current?.focus(), 50);
+          }}
+          onSaveExchange={onSaveSale}
+          onComplete={(saved, printed) => {
+            setExchangeModalOpen(false);
+            showBanner(
+              `Exchange #${saved.invoiceNo} saved (Net ${formatInr(saved.netTotal)})${printed ? ' · Printed' : ''}`
+            );
+            setTimeout(() => scanRef.current?.focus(), 60);
+          }}
+        />
       )}
     </div>
   );

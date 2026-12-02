@@ -228,35 +228,70 @@ export function buildReceiptSummaryRows(
 ): ReceiptSummaryRow[] {
   const rows: ReceiptSummaryRow[] = [];
   const totalDisc = Math.round((sale.itemDiscountTotal + sale.billDiscountAmount) * 100) / 100;
+  const returnedCredit =
+    sale.returnedTotal ??
+    sale.items
+      .filter((l) => l.qty < 0 || l.isReturnLine)
+      .reduce((acc, l) => acc + Math.abs(l.lineTotal), 0);
+  const isExchange = Boolean(
+    sale.isExchange ||
+      sale.exchangeOfInvoiceNo ||
+      sale.items.some((l) => l.qty < 0 || l.isReturnLine)
+  );
 
-  rows.push({
-    label: 'Sub Total',
-    value: formatReceiptNumber(sale.subtotal),
-  });
-
-  if (sale.itemDiscountTotal > 0) {
+  if (isExchange) {
+    const newItemsNet =
+      sale.newItemsTotal ??
+      sale.items
+        .filter((l) => l.qty > 0 && !l.isReturnLine)
+        .reduce((acc, l) => acc + l.lineTotal, 0);
     rows.push({
-      label: 'Disc.',
-      value: `-${formatReceiptNumber(sale.itemDiscountTotal)}`,
+      label: 'New Items',
+      value: formatReceiptNumber(newItemsNet),
     });
-  }
-
-  if (sale.billDiscountAmount > 0) {
-    const discLabel =
-      sale.billDiscountType === 'PERCENT'
-        ? `Disc.(${formatReceiptNumber(sale.billDiscountValue)}%)`
-        : 'Disc.(Flat)';
+    if (returnedCredit > 0) {
+      rows.push({
+        label: 'Exchange Credit',
+        value: `-${formatReceiptNumber(returnedCredit)}`,
+      });
+    }
+    const noRefundAdj = Math.round((returnedCredit - newItemsNet) * 100) / 100;
+    if (noRefundAdj > 0) {
+      rows.push({
+        label: 'No Refund Adj.',
+        value: formatReceiptNumber(noRefundAdj),
+      });
+    }
+  } else {
     rows.push({
-      label: discLabel,
-      value: `-${formatReceiptNumber(sale.billDiscountAmount)}`,
+      label: 'Sub Total',
+      value: formatReceiptNumber(sale.subtotal),
     });
-  }
 
-  if (totalDisc > 0) {
-    rows.push({
-      label: 'Total Disc.',
-      value: `-${formatReceiptNumber(totalDisc)}`,
-    });
+    if (sale.itemDiscountTotal > 0) {
+      rows.push({
+        label: 'Disc.',
+        value: `-${formatReceiptNumber(sale.itemDiscountTotal)}`,
+      });
+    }
+
+    if (sale.billDiscountAmount > 0) {
+      const discLabel =
+        sale.billDiscountType === 'PERCENT'
+          ? `Disc.(${formatReceiptNumber(sale.billDiscountValue)}%)`
+          : 'Disc.(Flat)';
+      rows.push({
+        label: discLabel,
+        value: `-${formatReceiptNumber(sale.billDiscountAmount)}`,
+      });
+    }
+
+    if (totalDisc > 0) {
+      rows.push({
+        label: 'Total Disc.',
+        value: `-${formatReceiptNumber(totalDisc)}`,
+      });
+    }
   }
 
   if (sale.additionalCharges > 0) {
@@ -309,8 +344,26 @@ export function buildThermalReceiptHtml(
   const { pageWidthMm, bodyWidthMm } = getReceiptWidthMm(cfg);
   const baseFontPx = getReceiptFontSizePx(cfg);
   const { dateText, timeText } = formatReceiptDateParts(sale.saleDate);
+  const isExchangeBill = Boolean(
+    sale.isExchange ||
+      sale.exchangeOfInvoiceNo ||
+      sale.items.some((l) => l.isReturnLine || l.qty < 0)
+  );
   const totalQty = sale.items.reduce((acc, l) => acc + l.qty, 0);
+  const newQty = sale.items
+    .filter((l) => !(l.isReturnLine || l.qty < 0))
+    .reduce((acc, l) => acc + l.qty, 0);
+  const returnedQty = sale.items
+    .filter((l) => l.isReturnLine || l.qty < 0)
+    .reduce((acc, l) => acc + Math.abs(l.qty), 0);
+  const totalQtyLabel = isExchangeBill
+    ? `+${formatReceiptNumber(newQty)}/-${formatReceiptNumber(returnedQty)}`
+    : formatReceiptNumber(totalQty);
   const itemsGrossTotal = sale.items.reduce((acc, l) => acc + l.lineTotal, 0);
+  const displayItemsTotal = isExchangeBill ? Math.max(0, itemsGrossTotal) : itemsGrossTotal;
+  const displayRemarks = (sale.remarks || '')
+    .replace(/\[EXCHANGE of Bill #[^\]]+\]\s*·?\s*/i, '')
+    .trim();
   const summaryRows = buildReceiptSummaryRows(sale, cfg, context);
 
   const placeOfSupply =
@@ -319,20 +372,23 @@ export function buildThermalReceiptHtml(
 
   const rowsHtml = sale.items
     .map((line, i) => {
-      const descParts = [line.barcode, line.sizeRange ? `Size ${line.sizeRange}` : ''].filter(
-        Boolean
-      );
+      const isRet = Boolean(line.isReturnLine || line.qty < 0);
+      const descParts = [
+        isRet ? 'RETURNED' : '',
+        line.barcode,
+        line.sizeRange ? `Size ${line.sizeRange}` : '',
+      ].filter(Boolean);
       const mrpVal =
         line.mrp ??
         context?.itemMrpByBarcode?.[line.barcode.toUpperCase()] ??
         0;
-      const showMrpLine = cfg.showMrp && mrpVal > 0;
+      const showMrpLine = cfg.showMrp && mrpVal > 0 && !isRet;
 
       return `
         <tr class="item-row">
           <td class="col-idx">${i + 1}</td>
           <td class="col-name">
-            <div class="item-title">${escapeHtml(line.itemName)}</div>
+            <div class="item-title">${escapeHtml(line.itemName)}${isRet ? ' (Return)' : ''}</div>
             ${
               descParts.length > 0
                 ? `<div class="item-desc">${escapeHtml(descParts.join(' · '))}</div>`
@@ -462,6 +518,13 @@ export function buildThermalReceiptHtml(
 
   <div class="doc-title">${escapeHtml(cfg.receiptTitle || 'Tax Invoice')}</div>
   ${sale.pricingMode === 'WHOLESALE' ? `<div class="c"><span class="ws-badge">WHOLESALE BILL</span></div>` : ''}
+  ${
+    sale.isExchange || sale.exchangeOfInvoiceNo
+      ? `<div class="c"><span class="ws-badge">EXCHANGE BILL${
+          sale.exchangeOfInvoiceNo ? ` · REF #${escapeHtml(sale.exchangeOfInvoiceNo)}` : ''
+        }</span></div>`
+      : ''
+  }
 
   <table class="meta-table">
     <tr>
@@ -501,9 +564,9 @@ export function buildThermalReceiptHtml(
       ${rowsHtml}
       <tr class="total-row">
         <td colspan="2">Total</td>
-        <td class="col-qty">${formatReceiptNumber(totalQty)}</td>
+        <td class="col-qty">${escapeHtml(totalQtyLabel)}</td>
         <td></td>
-        <td class="col-amt">${formatReceiptNumber(itemsGrossTotal)}</td>
+        <td class="col-amt">${formatReceiptNumber(displayItemsTotal)}</td>
       </tr>
     </tbody>
   </table>
@@ -514,7 +577,7 @@ export function buildThermalReceiptHtml(
     </tbody>
   </table>
 
-  ${sale.remarks ? `<div class="remarks"><b>Note:</b> ${escapeHtml(sale.remarks)}</div>` : ''}
+  ${displayRemarks ? `<div class="remarks"><b>Note:</b> ${escapeHtml(displayRemarks)}</div>` : ''}
   ${settings.receiptFooter ? `<div class="footer">${escapeHtml(settings.receiptFooter)}</div>` : ''}
 </body>
 </html>`;

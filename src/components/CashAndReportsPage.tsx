@@ -4,6 +4,7 @@ import type { AppDataSnapshot, PaymentRecord } from '../types';
 import { formatDateTimeShort, formatInr, toLocalDateInputValue } from '../lib/format';
 import { exportItemsToExcel, exportSalesToExcel } from '../lib/excel';
 import { computeStockValuation, round2 } from '../lib/calculations';
+import { getExchangeRefInvoiceNo, isSaleAnExchange } from '../lib/exchange';
 
 interface CashAndReportsPageProps {
   data: AppDataSnapshot;
@@ -30,9 +31,15 @@ export const CashAndReportsPage: React.FC<CashAndReportsPageProps> = ({ data, on
     data.sales
       .filter((s) => toLocalDateInputValue(new Date(s.saleDate)) === daybookDate)
       .forEach((s) => {
+        const isExch = isSaleAnExchange(s);
+        const ref = isExch ? getExchangeRefInvoiceNo(s) : null;
         entries.push({
           time: s.saleDate,
-          type: `Sale #${s.invoiceNo}`,
+          type: isExch
+            ? ref
+              ? `Exchange #${s.invoiceNo} (Ref #${ref})`
+              : `Exchange #${s.invoiceNo}`
+            : `Sale #${s.invoiceNo}`,
           party: s.customerName,
           mode: s.paymentMode,
           inAmt: Math.min(s.amountReceived, s.netTotal),

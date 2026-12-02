@@ -126,6 +126,8 @@ export interface SaleLineInput {
   discountAmount: number;
   lineTotal: number;
   purchasePriceSnapshot: number;
+  /** True when this line represents a garment returned during an exchange (negative qty & lineTotal) */
+  isReturnLine?: boolean;
 }
 
 export interface Sale {
@@ -150,6 +152,12 @@ export interface Sale {
   paymentSplit: PaymentSplitEntry[];
   remarks: string;
   items: SaleLineInput[];
+  /** Exchange tracking metadata */
+  isExchange?: boolean;
+  exchangeOfSaleId?: string;
+  exchangeOfInvoiceNo?: string;
+  returnedTotal?: number;
+  newItemsTotal?: number;
 }
 
 export interface PurchaseLineInput {

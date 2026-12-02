@@ -287,7 +287,11 @@ export function App() {
           />
         )}
         {activeTab === 'sales' && (
-          <SalesPage data={data} onCollectPayment={handleRecordPayment} />
+          <SalesPage
+            data={data}
+            onCollectPayment={handleRecordPayment}
+            onSaveSale={handleSaveSale}
+          />
         )}
         {activeTab === 'purchases' && (
           <PurchasesPage

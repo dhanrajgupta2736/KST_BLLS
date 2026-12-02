@@ -26,8 +26,26 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
   const { pageWidthMm } = getReceiptWidthMm(cfg);
   const baseFontPx = getReceiptFontSizePx(cfg);
   const { dateText, timeText } = formatReceiptDateParts(sale.saleDate);
+  const isExchangeBill = Boolean(
+    sale.isExchange ||
+      sale.exchangeOfInvoiceNo ||
+      sale.items.some((l) => l.isReturnLine || l.qty < 0)
+  );
   const totalQty = sale.items.reduce((acc, l) => acc + l.qty, 0);
+  const newQty = sale.items
+    .filter((l) => !(l.isReturnLine || l.qty < 0))
+    .reduce((acc, l) => acc + l.qty, 0);
+  const returnedQty = sale.items
+    .filter((l) => l.isReturnLine || l.qty < 0)
+    .reduce((acc, l) => acc + Math.abs(l.qty), 0);
+  const totalQtyLabel = isExchangeBill
+    ? `+${formatReceiptNumber(newQty)}/-${formatReceiptNumber(returnedQty)}`
+    : formatReceiptNumber(totalQty);
   const itemsGrossTotal = sale.items.reduce((acc, l) => acc + l.lineTotal, 0);
+  const displayItemsTotal = isExchangeBill ? Math.max(0, itemsGrossTotal) : itemsGrossTotal;
+  const displayRemarks = (sale.remarks || '')
+    .replace(/\[EXCHANGE of Bill #[^\]]+\]\s*·?\s*/i, '')
+    .trim();
   const summaryRows = buildReceiptSummaryRows(sale, cfg, context);
 
   const placeOfSupply =
@@ -95,6 +113,13 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
           </span>
         </div>
       )}
+      {(sale.isExchange || sale.exchangeOfInvoiceNo) && (
+        <div className="text-center mb-1.5">
+          <span className="inline-block border border-neutral-900 px-1.5 py-0.5 text-[9px] font-bold tracking-wide">
+            EXCHANGE BILL{sale.exchangeOfInvoiceNo ? ` · REF #${sale.exchangeOfInvoiceNo}` : ''}
+          </span>
+        </div>
+      )}
 
       {/* Two-Column Party & Invoice Meta */}
       <div
@@ -140,7 +165,9 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
         </thead>
         <tbody style={{ fontSize: `${Math.max(8.3, baseFontPx - 0.5)}px` }}>
           {sale.items.map((line, idx) => {
+            const isRet = Boolean(line.isReturnLine || line.qty < 0);
             const descParts = [
+              isRet ? 'RETURNED' : '',
               line.barcode,
               line.sizeRange ? `Size ${line.sizeRange}` : '',
             ].filter(Boolean);
@@ -148,13 +175,16 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
               line.mrp ??
               context?.itemMrpByBarcode?.[line.barcode.toUpperCase()] ??
               0;
-            const showMrpLine = cfg.showMrp && mrpVal > 0;
+            const showMrpLine = cfg.showMrp && mrpVal > 0 && !isRet;
 
             return (
               <tr key={`${line.barcode}-${idx}`} className="align-top">
                 <td className="pt-1.5 pb-1 pr-1">{idx + 1}</td>
                 <td className="pt-1.5 pb-1 px-1">
-                  <div className="font-medium text-neutral-950">{line.itemName}</div>
+                  <div className="font-medium text-neutral-950">
+                    {line.itemName}
+                    {isRet ? ' (Return)' : ''}
+                  </div>
                   {descParts.length > 0 && (
                     <div
                       className="italic text-neutral-700"
@@ -194,11 +224,11 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
               Total
             </td>
             <td className="pt-1.5 pb-1 px-1 text-center whitespace-nowrap">
-              {formatReceiptNumber(totalQty)}
+              {totalQtyLabel}
             </td>
             <td className="pt-1.5 pb-1" />
             <td className="pt-1.5 pb-1 pl-1 text-right whitespace-nowrap">
-              {formatReceiptNumber(itemsGrossTotal)}
+              {formatReceiptNumber(displayItemsTotal)}
             </td>
           </tr>
         </tbody>
@@ -224,12 +254,12 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
         </tbody>
       </table>
 
-      {sale.remarks && (
+      {displayRemarks && (
         <div
           className="border-t border-dashed border-neutral-400 mt-2 pt-1.5 text-neutral-800"
           style={{ fontSize: `${Math.max(8, baseFontPx - 1)}px` }}
         >
-          <span className="font-bold">Note:</span> {sale.remarks}
+          <span className="font-bold">Note:</span> {displayRemarks}
         </div>
       )}
 
