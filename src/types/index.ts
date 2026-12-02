@@ -1,0 +1,240 @@
+export type DiscountType = 'PERCENT' | 'FLAT';
+export type PartyType = 'RETAIL' | 'WHOLESALE' | 'SUPPLIER' | 'BOTH';
+export type PricingMode = 'RETAIL' | 'WHOLESALE';
+export type PaymentMode = 'CASH' | 'PHONEPE' | 'UPI' | 'CARD' | 'BANK' | 'CREDIT' | 'SPLIT';
+export type PrintMode = 'DRIVER' | 'TSPL';
+
+export type SizeRangePreset = '22-32' | '34-38' | 'M-XXL' | 'FREE SIZE' | string;
+
+export interface LabelCalibration {
+  labelWidthMm: number;   // 50mm (2 inch)
+  labelHeightMm: number;  // 38mm (1.5 inch)
+  columns: number;        // 2-up across 4" roll
+  colGapMm: number;       // center gap ~2mm
+  rowGapMm: number;       // vertical gap ~3mm
+  marginLeftMm: number;
+  offsetXmm: number;
+  offsetYmm: number;
+  showMrp: boolean;
+  showSize: boolean;
+  showShopName: boolean;
+  darkness: number;       // TSPL density 1-15
+}
+
+export type WhatsAppProvider = 'QR_PACED' | 'CLOUD_API';
+
+export interface ShopSettings {
+  id: number;
+  shopName: string;
+  shopPhone: string;
+  shopAddress: string;
+  receiptFooter: string;
+  nextInvoiceNo: number;
+  nextPurchaseNo: number;
+  printerName: string;
+  printMode: PrintMode;
+  labelCalibration: LabelCalibration;
+  whatsappAutoSend: boolean;
+  waProvider: WhatsAppProvider;
+  waCloudPhoneNumberId: string;
+  waCloudAccessToken: string;
+  waCloudTemplateName: string;
+  enableGst: boolean;
+  enableLoyalty: boolean;
+}
+
+export interface CashAccount {
+  id: string;
+  name: string;
+  accountType: 'CASH' | 'UPI' | 'BANK';
+  balance: number;
+}
+
+export interface Item {
+  id: string;
+  barcode: string;
+  name: string;
+  category: string;
+  sizeRange: SizeRangePreset;
+  unit: string;
+  retailPrice: number;
+  defaultDiscountValue: number;
+  defaultDiscountType: DiscountType;
+  wholesalePrice: number;
+  purchasePrice: number;
+  mrp: number;
+  currentStock: number;
+  minStockAlert: number;
+  taxRate: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Party {
+  id: string;
+  name: string;
+  mobile: string;
+  partyType: PartyType;
+  address: string;
+  openingBalance: number;
+  /** Positive = Receivable (customer owes us), Negative = Payable (we owe supplier) */
+  currentBalance: number;
+  gstin: string;
+  loyaltyPoints: number;
+  notes: string;
+  createdAt: string;
+}
+
+export interface PaymentSplitEntry {
+  mode: Exclude<PaymentMode, 'SPLIT'>;
+  amount: number;
+}
+
+export interface SaleLineInput {
+  itemId?: string;
+  barcode: string;
+  itemName: string;
+  sizeRange: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+  discountValue: number;
+  discountType: DiscountType;
+  discountAmount: number;
+  lineTotal: number;
+  purchasePriceSnapshot: number;
+}
+
+export interface Sale {
+  id: string;
+  docType: 'SALE' | 'RETURN' | 'ESTIMATE';
+  invoiceNo: string;
+  saleDate: string;
+  partyId?: string;
+  customerName: string;
+  customerMobile: string;
+  pricingMode: PricingMode;
+  subtotal: number;
+  itemDiscountTotal: number;
+  billDiscountValue: number;
+  billDiscountType: DiscountType;
+  billDiscountAmount: number;
+  additionalCharges: number;
+  netTotal: number;
+  amountReceived: number;
+  balanceDue: number;
+  paymentMode: PaymentMode;
+  paymentSplit: PaymentSplitEntry[];
+  remarks: string;
+  items: SaleLineInput[];
+}
+
+export interface PurchaseLineInput {
+  itemId?: string;
+  barcode: string;
+  itemName: string;
+  sizeRange: string;
+  qty: number;
+  unit: string;
+  purchaseRate: number;
+  retailPriceSnapshot: number;
+  wholesalePriceSnapshot: number;
+  lineTotal: number;
+}
+
+export interface Purchase {
+  id: string;
+  purchaseNo: string;
+  supplierBillNo: string;
+  purchaseDate: string;
+  partyId?: string;
+  supplierName: string;
+  totalAmount: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentMode: Exclude<PaymentMode, 'SPLIT'>;
+  notes: string;
+  items: PurchaseLineInput[];
+}
+
+export interface PaymentRecord {
+  id: string;
+  paymentType: 'PAYMENT_IN' | 'PAYMENT_OUT' | 'TRANSFER';
+  paymentDate: string;
+  partyId?: string;
+  partyName: string;
+  cashAccountId?: string;
+  toCashAccountId?: string;
+  saleId?: string;
+  purchaseId?: string;
+  amount: number;
+  mode: string;
+  notes: string;
+}
+
+export interface TagQueueEntry {
+  id: string;
+  itemId?: string;
+  barcode: string;
+  itemName: string;
+  sizeRange: string;
+  retailPrice: number;
+  mrp: number;
+  qtyToPrint: number;
+  source: 'ITEM' | 'PURCHASE' | 'MANUAL';
+  status: 'PENDING' | 'PRINTED';
+  createdAt: string;
+}
+
+export interface PosCartLine {
+  uid: string;
+  itemId?: string;
+  barcode: string;
+  itemName: string;
+  sizeRange: string;
+  qty: number;
+  unit: string;
+  retailPrice: number;
+  retailDefaultDiscValue: number;
+  retailDefaultDiscType: DiscountType;
+  wholesalePrice: number;
+  purchasePrice: number;
+  /** True if user manually edited rate or discount on this row */
+  customRateOverride: boolean;
+  customDiscountOverride: boolean;
+  unitPrice: number;
+  discountValue: number;
+  discountType: DiscountType;
+}
+
+export interface PosBillTab {
+  tabId: string;
+  label: string;
+  saleDate: string;
+  partyId?: string;
+  customerQuery: string;
+  customerName: string;
+  customerMobile: string;
+  pricingMode: PricingMode;
+  lines: PosCartLine[];
+  selectedLineUid: string | null;
+  billDiscountValue: number;
+  billDiscountType: DiscountType;
+  additionalCharges: number;
+  paymentMode: PaymentMode;
+  amountReceived: number;
+  paymentSplit: PaymentSplitEntry[];
+  remarks: string;
+}
+
+export interface AppDataSnapshot {
+  settings: ShopSettings;
+  cashAccounts: CashAccount[];
+  items: Item[];
+  parties: Party[];
+  sales: Sale[];
+  purchases: Purchase[];
+  payments: PaymentRecord[];
+  tagQueue: TagQueueEntry[];
+}

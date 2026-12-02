@@ -1,0 +1,671 @@
+import React from 'react';
+import {
+  Download,
+  Edit2,
+  PackagePlus,
+  Plus,
+  Search,
+  Tag,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { AppDataSnapshot, DiscountType, Item } from '../types';
+import { exportItemsToExcel, parseVyaparItemExcel } from '../lib/excel';
+import { formatInr } from '../lib/format';
+
+interface ItemsPageProps {
+  data: AppDataSnapshot;
+  onSaveItem: (
+    item: Omit<Item, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => Promise<Item>;
+  onDeleteItem: (id: string) => Promise<void>;
+  onBulkImport: (
+    rows: Array<Omit<Item, 'id' | 'createdAt' | 'updatedAt'>>
+  ) => Promise<{ added: number; updated: number }>;
+  onQueueTags: (item: Item, qty: number) => Promise<void>;
+}
+
+const SIZE_PRESETS = ['22-32', '34-38', 'M-XXL', 'FREE SIZE', 'S-XL', '36-44'];
+
+const EMPTY_FORM = {
+  id: undefined as string | undefined,
+  barcode: '',
+  name: '',
+  category: 'NIGHTY',
+  sizeRange: 'M-XXL',
+  unit: 'PCS',
+  retailPrice: '',
+  defaultDiscountValue: '0',
+  defaultDiscountType: 'PERCENT' as DiscountType,
+  wholesalePrice: '',
+  purchasePrice: '',
+  mrp: '',
+  currentStock: '0',
+  minStockAlert: '5',
+};
+
+export const ItemsPage: React.FC<ItemsPageProps> = ({
+  data,
+  onSaveItem,
+  onDeleteItem,
+  onBulkImport,
+  onQueueTags,
+}) => {
+  const [search, setSearch] = React.useState('');
+  const [categoryFilter, setCategoryFilter] = React.useState('ALL');
+  const [sizeFilter, setSizeFilter] = React.useState('ALL');
+  const [lowStockOnly, setLowStockOnly] = React.useState(false);
+
+  const [modalOpen, setModalOpen] = React.useState(false);
+  const [form, setForm] = React.useState(EMPTY_FORM);
+  const [formError, setFormError] = React.useState('');
+  const [saving, setSaving] = React.useState(false);
+
+  const [tagModalItem, setTagModalItem] = React.useState<Item | null>(null);
+  const [tagQty, setTagQty] = React.useState('10');
+  const [statusMsg, setStatusMsg] = React.useState<string | null>(null);
+
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const categories = Array.from(new Set(data.items.map((i) => i.category).filter(Boolean))).sort();
+  const sizes = Array.from(new Set(data.items.map((i) => i.sizeRange).filter(Boolean))).sort();
+
+  const filtered = data.items.filter((i) => {
+    const q = search.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      i.name.toLowerCase().includes(q) ||
+      i.barcode.toLowerCase().includes(q) ||
+      i.category.toLowerCase().includes(q);
+    const matchCat = categoryFilter === 'ALL' || i.category === categoryFilter;
+    const matchSize = sizeFilter === 'ALL' || i.sizeRange === sizeFilter;
+    const matchLow = !lowStockOnly || i.currentStock <= i.minStockAlert;
+    return matchSearch && matchCat && matchSize && matchLow;
+  });
+
+  function notify(msg: string) {
+    setStatusMsg(msg);
+    setTimeout(() => setStatusMsg((c) => (c === msg ? null : c)), 3500);
+  }
+
+  function openNewModal() {
+    setForm({
+      ...EMPTY_FORM,
+      barcode: `KST${Math.floor(100 + Math.random() * 900)}${data.items.length + 1}`,
+    });
+    setFormError('');
+    setModalOpen(true);
+  }
+
+  function openEditModal(item: Item) {
+    setForm({
+      id: item.id,
+      barcode: item.barcode,
+      name: item.name,
+      category: item.category,
+      sizeRange: item.sizeRange,
+      unit: item.unit,
+      retailPrice: String(item.retailPrice),
+      defaultDiscountValue: String(item.defaultDiscountValue),
+      defaultDiscountType: item.defaultDiscountType,
+      wholesalePrice: String(item.wholesalePrice),
+      purchasePrice: String(item.purchasePrice),
+      mrp: String(item.mrp),
+      currentStock: String(item.currentStock),
+      minStockAlert: String(item.minStockAlert),
+    });
+    setFormError('');
+    setModalOpen(true);
+  }
+
+  async function handleFormSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setFormError('');
+    if (!form.name.trim() || !form.barcode.trim()) {
+      setFormError('Item Name and Barcode are required.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSaveItem({
+        id: form.id,
+        barcode: form.barcode.trim().toUpperCase(),
+        name: form.name.trim(),
+        category: form.category.trim().toUpperCase() || 'GENERAL',
+        sizeRange: form.sizeRange.trim().toUpperCase() || 'FREE SIZE',
+        unit: form.unit.trim().toUpperCase() || 'PCS',
+        retailPrice: Number(form.retailPrice) || 0,
+        defaultDiscountValue: Number(form.defaultDiscountValue) || 0,
+        defaultDiscountType: form.defaultDiscountType,
+        wholesalePrice: Number(form.wholesalePrice) || 0,
+        purchasePrice: Number(form.purchasePrice) || 0,
+        mrp: Number(form.mrp) || Number(form.retailPrice) || 0,
+        currentStock: Number(form.currentStock) || 0,
+        minStockAlert: Number(form.minStockAlert) || 0,
+        taxRate: 0,
+        isActive: true,
+      });
+      setModalOpen(false);
+      notify(form.id ? 'Item updated' : 'New garment item added');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save item');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleExcelUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = await parseVyaparItemExcel(file);
+      if (parsed.length === 0) {
+        notify('No valid item rows found in Excel file.');
+        return;
+      }
+      const res = await onBulkImport(parsed);
+      notify(`Imported ${res.added} new items, updated ${res.updated} existing items.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Excel import failed');
+    } finally {
+      e.target.value = '';
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-lg font-bold text-slate-900">Items & Stock</h1>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleExcelUpload}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="px-3 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" /> Import Vyapar Excel
+          </button>
+          <button
+            type="button"
+            onClick={() => exportItemsToExcel(data.items)}
+            className="px-3 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" /> Export Excel
+          </button>
+          <button
+            type="button"
+            onClick={openNewModal}
+            className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Add Item
+          </button>
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium">
+          {statusMsg}
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="bg-white rounded-lg border border-[#dde3ec] p-3 flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search barcode (ALP260), item name, category..."
+            className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+          />
+        </div>
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium bg-white"
+        >
+          <option value="ALL">All Categories</option>
+          {categories.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+        <select
+          value={sizeFilter}
+          onChange={(e) => setSizeFilter(e.target.value)}
+          className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium bg-white"
+        >
+          <option value="ALL">All Sizes</option>
+          {sizes.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+        <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={lowStockOnly}
+            onChange={(e) => setLowStockOnly(e.target.checked)}
+          />
+          Low Stock Only
+        </label>
+      </div>
+
+      {/* Items Table */}
+      <div className="bg-white rounded-lg border border-[#dde3ec] overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left tabular-nums">
+            <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+              <tr>
+                <th className="py-2.5 px-3">Barcode</th>
+                <th className="py-2.5 px-3">Item Name</th>
+                <th className="py-2.5 px-3">Category</th>
+                <th className="py-2.5 px-3">Size Range</th>
+                <th className="py-2.5 px-3 text-right">Retail (Disc)</th>
+                <th className="py-2.5 px-3 text-right">Wholesale</th>
+                <th className="py-2.5 px-3 text-right">Purchase</th>
+                <th className="py-2.5 px-3 text-right">Stock</th>
+                <th className="py-2.5 px-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                    No matching garment items found.
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((item) => {
+                  const low = item.currentStock <= item.minStockAlert;
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
+                        {item.barcode}
+                      </td>
+                      <td className="py-2.5 px-3 font-bold text-slate-900">{item.name}</td>
+                      <td className="py-2.5 px-3 text-slate-600">{item.category}</td>
+                      <td className="py-2.5 px-3">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                          {item.sizeRange}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <span className="font-semibold text-slate-900">
+                          {formatInr(item.retailPrice)}
+                        </span>
+                        {item.defaultDiscountValue > 0 && (
+                          <span className="block text-[10px] text-emerald-700">
+                            -{item.defaultDiscountValue}
+                            {item.defaultDiscountType === 'PERCENT' ? '%' : '₹'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-amber-800">
+                        {item.wholesalePrice > 0 ? formatInr(item.wholesalePrice) : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-600">
+                        {formatInr(item.purchasePrice)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-bold ${
+                            low ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                          }`}
+                        >
+                          {item.currentStock} {item.unit}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTagModalItem(item);
+                              setTagQty(String(Math.max(2, Math.round(item.currentStock || 2))));
+                            }}
+                            title="Queue 4-inch Barcode Tags"
+                            className="p-1.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 cursor-pointer"
+                          >
+                            <Tag className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            title="Edit Item"
+                            className="p-1.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (confirm(`Delete "${item.name}"?`)) {
+                                void onDeleteItem(item.id);
+                              }
+                            }}
+                            title="Delete Item"
+                            className="p-1.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Add / Edit Item Modal (matches Screenshot 4 structure + Size Ranges) */}
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleFormSubmit}
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <PackagePlus className="w-5 h-5 text-sky-600" />
+                <h2 className="text-base font-bold text-slate-900">
+                  {form.id ? 'Edit Garment Item' : 'Add New Garment Item'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {formError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {formError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Item Name *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  placeholder="e.g. ALPHINE NIGHTY"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Barcode / Item Code *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={form.barcode}
+                  onChange={(e) => setForm({ ...form, barcode: e.target.value })}
+                  placeholder="e.g. ALP260"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono font-bold uppercase"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Category</label>
+                <input
+                  type="text"
+                  value={form.category}
+                  onChange={(e) => setForm({ ...form, category: e.target.value })}
+                  placeholder="e.g. NIGHTY, KURTI, KIDS WEAR"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm uppercase"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Unit</label>
+                <select
+                  value={form.unit}
+                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  <option value="PCS">PCS</option>
+                  <option value="SET">SET</option>
+                  <option value="DOZ">DOZ</option>
+                  <option value="BOX">BOX</option>
+                  <option value="MTR">MTR</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Garment Size Range Selector */}
+            <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">
+              <label className="block text-xs font-bold text-slate-700 mb-2">
+                Size Range (Option 1 — No Colour Variants)
+              </label>
+              <div className="flex flex-wrap gap-2 mb-2">
+                {SIZE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setForm({ ...form, sizeRange: preset })}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                      form.sizeRange === preset
+                        ? 'bg-sky-600 border-sky-600 text-white'
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={form.sizeRange}
+                onChange={(e) => setForm({ ...form, sizeRange: e.target.value })}
+                placeholder="Or type custom size / range..."
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white uppercase"
+              />
+            </div>
+
+            {/* Pricing Grid (Retail + Discount + Wholesale + Purchase + MRP) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-slate-200 pt-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Retail Sale Price (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={form.retailPrice}
+                  onChange={(e) => setForm({ ...form, retailPrice: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Disc. on Sale Price
+                </label>
+                <div className="flex">
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={form.defaultDiscountValue}
+                    onChange={(e) => setForm({ ...form, defaultDiscountValue: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-l-lg border border-slate-300 text-sm"
+                  />
+                  <select
+                    value={form.defaultDiscountType}
+                    onChange={(e) =>
+                      setForm({ ...form, defaultDiscountType: e.target.value as DiscountType })
+                    }
+                    className="px-2 py-2 rounded-r-lg border border-l-0 border-slate-300 text-xs bg-slate-50 font-semibold"
+                  >
+                    <option value="PERCENT">%</option>
+                    <option value="FLAT">₹</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-amber-800 mb-1">
+                  Wholesale Price (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={form.wholesalePrice}
+                  onChange={(e) => setForm({ ...form, wholesalePrice: e.target.value })}
+                  placeholder="Auto on WS mobile"
+                  className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-amber-50/40 text-sm font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Purchase Price (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={form.purchasePrice}
+                  onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  MRP (Tag Display)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={form.mrp}
+                  onChange={(e) => setForm({ ...form, mrp: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Stock</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={form.currentStock}
+                    onChange={(e) => setForm({ ...form, currentStock: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Low Alert
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={form.minStockAlert}
+                    onChange={(e) => setForm({ ...form, minStockAlert: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+              >
+                {saving ? 'Saving...' : form.id ? 'Update Item' : 'Save Item'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Queue Barcode Tags Modal */}
+      {tagModalItem && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const qty = Math.max(1, Math.round(Number(tagQty) || 1));
+              await onQueueTags(tagModalItem, qty);
+              notify(`Queued ${qty} tags for ${tagModalItem.barcode} in Tag Studio`);
+              setTagModalItem(null);
+            }}
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-sm p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Queue 4&quot; Garment Tags</h3>
+              <button
+                type="button"
+                onClick={() => setTagModalItem(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs text-slate-600">
+              <b>{tagModalItem.name}</b> ({tagModalItem.barcode}) • Size {tagModalItem.sizeRange}
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Number of Sticker Tags to Queue
+              </label>
+              <input
+                autoFocus
+                type="number"
+                min="1"
+                value={tagQty}
+                onChange={(e) => setTagQty(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-bold"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTagModalItem(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                Add to Tag Queue
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

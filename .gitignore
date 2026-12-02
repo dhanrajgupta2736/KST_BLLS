@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+.env.local
+.kst-app-profile/
+.kst-wa-auth/
+*.tsbuildinfo
+*.log
