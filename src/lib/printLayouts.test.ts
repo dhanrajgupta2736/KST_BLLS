@@ -165,8 +165,8 @@ describe('TSC TE244 2-Up 50x38mm Garment Tag & KST Thermal Receipt Layouts', () 
     };
     const rows = buildReceiptSummaryRows(sampleSale, cfg, { partyCurrentBalance: 800 });
     expect(rows.find((r) => r.label === 'Sub Total')?.value).toBe('17500');
-    expect(rows.find((r) => r.label === 'Disc.')?.value).toBe('-850');
-    expect(rows.find((r) => r.label === 'Total Disc.')?.value).toBe('-1350');
+    expect(rows.filter((r) => r.label.includes('Disc')).length).toBe(1);
+    expect(rows.find((r) => r.label === 'Disc.')?.value).toBe('-1350');
     expect(rows.find((r) => r.label === 'Total')?.bold).toBe(true);
     expect(rows.find((r) => r.label === 'Current Bal.')?.value).toBe('800');
   });
@@ -220,17 +220,20 @@ describe('TSC TE244 2-Up 50x38mm Garment Tag & KST Thermal Receipt Layouts', () 
     expect(html).toContain('Ph.No.: 9422252881');
     expect(html).toContain('Email: aicg.kalasurbhi@gmail.com');
     expect(html).toContain('Bill To:');
-    expect(html).toContain('Place of Supply:');
+    expect(html).not.toContain('Place of Supply:');
     expect(html).toContain('MRP: 700');
     expect(html).toContain('Sub Total');
     expect(html).toContain('Current Bal.');
+    expect(html).toContain('Payment Mode: CASH');
     expect(html).toContain('WHOLESALE BILL');
     expect(html).not.toContain('Scan to Pay');
     expect(html).not.toContain('UPI QR');
 
     const waText = formatBillWhatsAppMessage(sale, mockSettings);
-    expect(waText).toContain('*KALASURBHI TEXTILE*');
-    expect(waText).toContain('Bill #9971');
+    expect(waText).toContain('Greetings from Kalasurbhi Textile');
+    expect(waText).toContain('Invoice No: #9971');
+    expect(waText).toContain('Invoice Amount: 2800');
+    expect(waText).toContain('https://rb.gy/qgbnhk');
     expect(waText).not.toContain('upi://pay');
   });
 });

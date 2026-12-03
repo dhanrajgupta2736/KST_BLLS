@@ -1,5 +1,12 @@
 import type { Party, Sale, ShopSettings } from '../types';
-import { formatDateTimeShort, formatInr } from './format';
+import { formatInr } from './format';
+import {
+  formatPaymentModeLabel,
+  formatReceiptNumber,
+  getResolvedReceiptConfig,
+  type ReceiptRenderContext,
+} from './printLayouts';
+import { renderInvoicePngDataUrl } from './invoiceImage';
 
 const BRIDGE_URL = 'http://127.0.0.1:17440';
 
@@ -22,38 +29,43 @@ export interface WhatsAppState {
 }
 
 export function formatBillWhatsAppMessage(sale: Sale, settings: ShopSettings): string {
-  const lines = sale.items
-    .map(
-      (l, i) =>
-        `${i + 1}. ${l.itemName} (${l.sizeRange || l.barcode}) × ${l.qty} ${l.unit} = ${formatInr(l.lineTotal)}`
-    )
-    .join('\n');
+  const cfg = getResolvedReceiptConfig(settings);
+  const groupUrl = (cfg.waGroupInviteUrl || '').trim();
+  const paymentModeText = formatPaymentModeLabel(sale);
 
-  const header = [
-    `*${settings.shopName.toUpperCase()}*`,
-    settings.shopPhone ? `Ph: ${settings.shopPhone}` : '',
-    `Bill #${sale.invoiceNo} | ${formatDateTimeShort(sale.saleDate)}`,
-    `Party: ${sale.customerName}${sale.pricingMode === 'WHOLESALE' ? ' (Wholesale)' : ''}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const blocks: string[] = [
+    [
+      `Greetings from ${settings.shopName}`,
+      'We are pleased to have you as a valuable customer. Please find the details of your transaction.',
+    ].join('\n'),
+    [
+      `Invoice No: #${sale.invoiceNo}`,
+      `Invoice Amount: ${formatReceiptNumber(sale.netTotal)}`,
+      `Payment Mode: ${paymentModeText}`,
+      sale.balanceDue > 0 ? `Balance Due: ${formatReceiptNumber(sale.balanceDue)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  ];
 
-  const totals = [
-    `----------------`,
-    lines,
-    `----------------`,
-    sale.itemDiscountTotal + sale.billDiscountAmount > 0
-      ? `Total Discount: -${formatInr(sale.itemDiscountTotal + sale.billDiscountAmount)}`
-      : '',
-    sale.additionalCharges > 0 ? `Extra Charges: +${formatInr(sale.additionalCharges)}` : '',
-    `*Net Total: ${formatInr(sale.netTotal)}*`,
-    `Paid (${sale.paymentMode}): ${formatInr(sale.amountReceived)}`,
-    sale.balanceDue > 0 ? `*Balance Due: ${formatInr(sale.balanceDue)}*` : 'Status: Paid',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  if (groupUrl) {
+    blocks.push(
+      ['To Join Our Whatsapp Group For Special Offers and New Stock:-', groupUrl].join('\n')
+    );
+  }
 
-  return `${header}\n${totals}\n\n${settings.receiptFooter}`;
+  blocks.push(
+    [
+      'Thanks for doing business with us.',
+      'Regards,',
+      settings.shopName,
+      settings.shopPhone ? settings.shopPhone : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+  );
+
+  return blocks.join('\n\n');
 }
 
 export function formatPartyReminderMessage(party: Party, settings: ShopSettings): string {
@@ -184,7 +196,8 @@ export async function sendWhatsAppSmart(
   mobile: string,
   text: string,
   settings?: ShopSettings,
-  sale?: Sale
+  sale?: Sale,
+  context?: ReceiptRenderContext
 ): Promise<{ method: 'CLOUD_API' | 'DIRECT' | 'WA_ME'; ok: boolean; error?: string }> {
   const digits = mobile.replace(/\D/g, '');
   if (!digits || digits.length < 10) {
@@ -201,14 +214,21 @@ export async function sendWhatsAppSmart(
     return { method: 'CLOUD_API', ...cloudRes };
   }
 
-  // 2. Local PC Paced QR Bridge (Anti-flagging safeguards: onWhatsApp check + composing + pacing)
+  // 2. Local PC Paced QR Bridge (sends Vyapar-style Invoice PNG + caption with anti-flagging pacing)
   try {
     const status = await getWhatsAppStatus();
     if (status.status === 'CONNECTED') {
+      let imageBase64: string | undefined;
+      if (sale && settings) {
+        const dataUrl = renderInvoicePngDataUrl(sale, settings, context);
+        if (dataUrl && dataUrl.startsWith('data:image/png;base64,')) {
+          imageBase64 = dataUrl.slice('data:image/png;base64,'.length);
+        }
+      }
       const res = await fetch(`${BRIDGE_URL}/wa/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mobile: digits, text }),
+        body: JSON.stringify({ mobile: digits, text, imageBase64 }),
         signal: AbortSignal.timeout(25000),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
@@ -223,6 +243,13 @@ export async function sendWhatsAppSmart(
 
   // 3. Zero-ban manual wa.me fallback
   const normalized = digits.length === 10 ? `91${digits}` : digits;
-  window.open(`https://wa.me/${normalized}?text=${encodeURIComponent(text)}`, '_blank');
+  const waUrl = `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`;
+  if (typeof document !== 'undefined') {
+    const link = document.createElement('a');
+    link.href = waUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.click();
+  }
   return { method: 'WA_ME', ok: true };
 }

@@ -14,6 +14,18 @@ import type {
 } from '../types';
 import { round2 } from './calculations';
 import { getExchangeRefInvoiceNo } from './exchange';
+import {
+  applySaleEffectsToSnapshot,
+  deleteSaleInSnapshot,
+  mapPaymentModeToAccountType,
+  updateSaleInSnapshot,
+} from './saleLedger';
+import {
+  applyVyaparMigrationToSnapshot,
+  type ParsedVyaparBundle,
+  type VyaparMigrationOptions,
+  type VyaparMigrationResult,
+} from './vyaparImport';
 
 const LOCAL_STORAGE_KEY = 'kst_bills_data_v1';
 const SUPABASE_CONFIG_KEY = 'kst_bills_supabase_cfg_v1';
@@ -119,8 +131,9 @@ export function createDefaultSnapshot(): AppDataSnapshot {
         shopEmail: 'aicg.kalasurbhi@gmail.com',
         showLogo: true,
         showMrp: true,
-        showPlaceOfSupply: true,
+        showPlaceOfSupply: false,
         showCurrentBalance: true,
+        waGroupInviteUrl: 'https://rb.gy/qgbnhk',
       },
       whatsappAutoSend: false,
       waProvider: 'QR_PACED',
@@ -795,13 +808,6 @@ export async function upsertParty(
   };
 }
 
-function mapPaymentModeToAccountType(mode: string): CashAccount['accountType'] {
-  const m = mode.toUpperCase();
-  if (m === 'PHONEPE' || m === 'UPI' || m === 'GPAY') return 'UPI';
-  if (m === 'CARD' || m === 'BANK') return 'BANK';
-  return 'CASH';
-}
-
 export async function createSale(input: Omit<Sale, 'id' | 'invoiceNo'> & { invoiceNo?: string }): Promise<Sale> {
   const sb = getSupabaseClient();
   if (!sb) {
@@ -811,7 +817,6 @@ export async function createSale(input: Omit<Sale, 'id' | 'invoiceNo'> & { invoi
       snap.settings.nextInvoiceNo += 1;
     }
 
-    const effectiveReceived = Math.min(input.amountReceived, input.netTotal);
     const balanceDue = round2(Math.max(0, input.netTotal - input.amountReceived));
 
     const sale: Sale = {
@@ -821,39 +826,7 @@ export async function createSale(input: Omit<Sale, 'id' | 'invoiceNo'> & { invoi
       balanceDue,
     };
 
-    // Deduct stock
-    for (const line of sale.items) {
-      if (!line.itemId) continue;
-      const item = snap.items.find((i) => i.id === line.itemId);
-      if (item) {
-        item.currentStock = round2(item.currentStock - line.qty);
-        item.updatedAt = new Date().toISOString();
-      }
-    }
-
-    // Update Party receivable if balanceDue > 0
-    if (sale.partyId && balanceDue > 0) {
-      const party = snap.parties.find((p) => p.id === sale.partyId);
-      if (party) {
-        party.currentBalance = round2(party.currentBalance + balanceDue);
-      }
-    }
-
-    // Credit cash/UPI/bank accounts
-    if (sale.paymentMode === 'SPLIT' && sale.paymentSplit.length > 0) {
-      for (const s of sale.paymentSplit) {
-        if (s.mode !== 'CREDIT' && s.amount > 0) {
-          const t = mapPaymentModeToAccountType(s.mode);
-          const acct = snap.cashAccounts.find((a) => a.accountType === t);
-          if (acct) acct.balance = round2(acct.balance + s.amount);
-        }
-      }
-    } else if (sale.paymentMode !== 'CREDIT' && effectiveReceived > 0) {
-      const t = mapPaymentModeToAccountType(sale.paymentMode);
-      const acct = snap.cashAccounts.find((a) => a.accountType === t);
-      if (acct) acct.balance = round2(acct.balance + effectiveReceived);
-    }
-
+    applySaleEffectsToSnapshot(snap, sale);
     snap.sales.unshift(sale);
     writeLocalSnapshot(snap);
     return sale;
@@ -865,6 +838,261 @@ export async function createSale(input: Omit<Sale, 'id' | 'invoiceNo'> & { invoi
     ...input,
     id: data.id,
     invoiceNo: data.invoiceNo,
+  };
+}
+
+async function adjustSupabaseCashAccountByType(
+  sb: SupabaseClient,
+  accountType: CashAccount['accountType'],
+  delta: number
+): Promise<void> {
+  if (!delta) return;
+  const { data: accts } = await sb
+    .from('cash_accounts')
+    .select('id, balance')
+    .eq('account_type', accountType)
+    .limit(1);
+  const acct = accts?.[0];
+  if (acct) {
+    await sb
+      .from('cash_accounts')
+      .update({ balance: round2(Number(acct.balance) + delta) })
+      .eq('id', acct.id);
+  }
+}
+
+async function reverseSupabaseSaleEffects(sb: SupabaseClient, saleId: string): Promise<{ invoiceNo: string }> {
+  const [{ data: existingSale, error: saleErr }, { data: existingItems }, { data: linkedPayments }] =
+    await Promise.all([
+      sb.from('sales').select('*').eq('id', saleId).single(),
+      sb.from('sale_items').select('*').eq('sale_id', saleId),
+      sb
+        .from('payments')
+        .select('*')
+        .eq('sale_id', saleId)
+        .eq('payment_type', 'PAYMENT_IN'),
+    ]);
+  if (saleErr || !existingSale) throw saleErr ?? new Error('Bill not found');
+
+  // 1. Restore stock
+  for (const line of existingItems ?? []) {
+    if (!line.item_id) continue;
+    const { data: item } = await sb
+      .from('items')
+      .select('current_stock')
+      .eq('id', line.item_id)
+      .single();
+    if (item) {
+      await sb
+        .from('items')
+        .update({
+          current_stock: round2(Number(item.current_stock) + Number(line.qty)),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', line.item_id);
+    }
+  }
+
+  // 2. Reverse linked PAYMENT_IN records
+  let linkedSum = 0;
+  for (const pay of linkedPayments ?? []) {
+    const amt = Number(pay.amount);
+    linkedSum = round2(linkedSum + amt);
+    if (pay.cash_account_id) {
+      const { data: a } = await sb
+        .from('cash_accounts')
+        .select('balance')
+        .eq('id', pay.cash_account_id)
+        .single();
+      if (a) {
+        await sb
+          .from('cash_accounts')
+          .update({ balance: round2(Number(a.balance) - amt) })
+          .eq('id', pay.cash_account_id);
+      }
+    } else {
+      await adjustSupabaseCashAccountByType(sb, mapPaymentModeToAccountType(pay.mode), -amt);
+    }
+  }
+  if ((linkedPayments ?? []).length > 0) {
+    await sb.from('payments').delete().eq('sale_id', saleId).eq('payment_type', 'PAYMENT_IN');
+  }
+
+  // 3. Reverse remaining party receivable
+  const oldBalanceDue = Number(existingSale.balance_due);
+  if (existingSale.party_id && oldBalanceDue > 0) {
+    const { data: p } = await sb
+      .from('parties')
+      .select('current_balance')
+      .eq('id', existingSale.party_id)
+      .single();
+    if (p) {
+      await sb
+        .from('parties')
+        .update({
+          current_balance: round2(Number(p.current_balance) - oldBalanceDue),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', existingSale.party_id);
+    }
+  }
+
+  // 4. Reverse original sale cash accounts
+  const oldReceivedAtSale = round2(
+    Math.min(Math.max(0, Number(existingSale.amount_received) - linkedSum), Math.max(0, Number(existingSale.net_total)))
+  );
+  const oldSplit = (existingSale.payment_split ?? []) as Array<{ mode: string; amount: number }>;
+  if (existingSale.payment_mode === 'SPLIT' && oldSplit.length > 0) {
+    for (const s of oldSplit) {
+      if (s.mode !== 'CREDIT' && Number(s.amount) > 0) {
+        await adjustSupabaseCashAccountByType(sb, mapPaymentModeToAccountType(s.mode), -Number(s.amount));
+      }
+    }
+  } else if (existingSale.payment_mode !== 'CREDIT' && oldReceivedAtSale > 0) {
+    await adjustSupabaseCashAccountByType(
+      sb,
+      mapPaymentModeToAccountType(existingSale.payment_mode),
+      -oldReceivedAtSale
+    );
+  }
+
+  return { invoiceNo: String(existingSale.invoice_no) };
+}
+
+export async function deleteSale(saleId: string): Promise<void> {
+  const sb = getSupabaseClient();
+  if (!sb) {
+    const snap = readLocalSnapshot();
+    deleteSaleInSnapshot(snap, saleId);
+    writeLocalSnapshot(snap);
+    return;
+  }
+
+  await reverseSupabaseSaleEffects(sb, saleId);
+  const { error } = await sb.from('sales').delete().eq('id', saleId);
+  if (error) throw error;
+}
+
+export async function updateSale(
+  saleId: string,
+  input: Omit<Sale, 'id' | 'invoiceNo'> & { invoiceNo?: string }
+): Promise<Sale> {
+  const sb = getSupabaseClient();
+  if (!sb) {
+    const snap = readLocalSnapshot();
+    const updated = updateSaleInSnapshot(snap, saleId, input);
+    writeLocalSnapshot(snap);
+    return updated;
+  }
+
+  const { invoiceNo: existingInvoiceNo } = await reverseSupabaseSaleEffects(sb, saleId);
+  const invoiceNo = input.invoiceNo?.trim() || existingInvoiceNo;
+  const balanceDue = round2(Math.max(0, input.netTotal - input.amountReceived));
+
+  const { error: updErr } = await sb
+    .from('sales')
+    .update({
+      doc_type: input.docType,
+      invoice_no: invoiceNo,
+      sale_date: input.saleDate,
+      party_id: input.partyId ?? null,
+      customer_name: input.customerName || 'Walk-in Customer',
+      customer_mobile: input.customerMobile ?? '',
+      pricing_mode: input.pricingMode,
+      subtotal: input.subtotal,
+      item_discount_total: input.itemDiscountTotal,
+      bill_discount_value: input.billDiscountValue,
+      bill_discount_type: input.billDiscountType,
+      bill_discount_amount: input.billDiscountAmount,
+      additional_charges: input.additionalCharges,
+      net_total: input.netTotal,
+      amount_received: input.amountReceived,
+      balance_due: balanceDue,
+      payment_mode: input.paymentMode,
+      payment_split: input.paymentSplit ?? [],
+      remarks: input.remarks ?? '',
+    })
+    .eq('id', saleId);
+  if (updErr) throw updErr;
+
+  await sb.from('sale_items').delete().eq('sale_id', saleId);
+  if (input.items.length > 0) {
+    const itemRows = input.items.map((l) => ({
+      sale_id: saleId,
+      item_id: l.itemId ?? null,
+      barcode: l.barcode,
+      item_name: l.itemName,
+      size_range: l.sizeRange ?? '',
+      qty: l.qty,
+      unit: l.unit || 'PCS',
+      unit_price: l.unitPrice,
+      discount_value: l.discountValue,
+      discount_type: l.discountType,
+      discount_amount: l.discountAmount,
+      tax_rate: 0,
+      line_total: l.lineTotal,
+      purchase_price_snapshot: l.purchasePriceSnapshot ?? 0,
+    }));
+    const { error: itemsErr } = await sb.from('sale_items').insert(itemRows);
+    if (itemsErr) throw itemsErr;
+  }
+
+  // Apply updated stock, party balance, and cash accounts
+  for (const line of input.items) {
+    if (!line.itemId) continue;
+    const { data: item } = await sb
+      .from('items')
+      .select('current_stock')
+      .eq('id', line.itemId)
+      .single();
+    if (item) {
+      await sb
+        .from('items')
+        .update({
+          current_stock: round2(Number(item.current_stock) - line.qty),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', line.itemId);
+    }
+  }
+
+  if (input.partyId && balanceDue > 0) {
+    const { data: p } = await sb
+      .from('parties')
+      .select('current_balance')
+      .eq('id', input.partyId)
+      .single();
+    if (p) {
+      await sb
+        .from('parties')
+        .update({
+          current_balance: round2(Number(p.current_balance) + balanceDue),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', input.partyId);
+    }
+  }
+
+  const effectiveReceived = round2(Math.min(Math.max(0, input.amountReceived), Math.max(0, input.netTotal)));
+  if (input.paymentMode === 'SPLIT' && input.paymentSplit.length > 0) {
+    for (const s of input.paymentSplit) {
+      if (s.mode !== 'CREDIT' && s.amount > 0) {
+        await adjustSupabaseCashAccountByType(sb, mapPaymentModeToAccountType(s.mode), s.amount);
+      }
+    }
+  } else if (input.paymentMode !== 'CREDIT' && effectiveReceived > 0) {
+    await adjustSupabaseCashAccountByType(
+      sb,
+      mapPaymentModeToAccountType(input.paymentMode),
+      effectiveReceived
+    );
+  }
+
+  return {
+    ...input,
+    id: saleId,
+    invoiceNo,
+    balanceDue,
   };
 }
 
@@ -1190,4 +1418,199 @@ export function resetLocalDemoData(): AppDataSnapshot {
   fresh.tagQueue = [];
   writeLocalSnapshot(fresh);
   return fresh;
+}
+
+export async function importVyaparBundle(
+  bundle: ParsedVyaparBundle,
+  options: VyaparMigrationOptions
+): Promise<VyaparMigrationResult> {
+  const sb = getSupabaseClient();
+  if (!sb) {
+    const snap = readLocalSnapshot();
+    const { nextSnapshot, result } = applyVyaparMigrationToSnapshot(snap, bundle, options);
+    writeLocalSnapshot(nextSnapshot);
+    return result;
+  }
+
+  // Supabase Cloud mode: load current snapshot, compute deterministic delta, and persist cleanly
+  const currentSnap = await loadSnapshot();
+  const { nextSnapshot, result } = applyVyaparMigrationToSnapshot(currentSnap, bundle, options);
+  const now = new Date().toISOString();
+
+  // 1. Upsert Parties
+  if (options.importParties && bundle.parties.length > 0) {
+    const partyRows = nextSnapshot.parties.map((p) => ({
+      id: p.id,
+      name: p.name,
+      mobile: p.mobile || null,
+      party_type: p.partyType,
+      address: p.address,
+      opening_balance: p.openingBalance,
+      current_balance: p.currentBalance,
+      gstin: p.gstin,
+      loyalty_points: p.loyaltyPoints,
+      notes: p.notes,
+      updated_at: now,
+    }));
+    const { error } = await sb.from('parties').upsert(partyRows, { onConflict: 'id' });
+    if (error) throw error;
+  }
+
+  // 2. Upsert Items
+  if (options.importItems && bundle.items.length > 0) {
+    const itemRows = nextSnapshot.items.map((i) => ({
+      id: i.id,
+      barcode: i.barcode,
+      name: i.name,
+      category: i.category,
+      size_range: i.sizeRange,
+      unit: i.unit,
+      retail_price: i.retailPrice,
+      default_discount_value: i.defaultDiscountValue,
+      default_discount_type: i.defaultDiscountType,
+      wholesale_price: i.wholesalePrice,
+      purchase_price: i.purchasePrice,
+      mrp: i.mrp,
+      current_stock: i.currentStock,
+      min_stock_alert: i.minStockAlert,
+      tax_rate: i.taxRate,
+      is_active: i.isActive,
+      updated_at: now,
+    }));
+    const { error } = await sb.from('items').upsert(itemRows, { onConflict: 'barcode' });
+    if (error) throw error;
+  }
+
+  // 3. Upsert Imported Sales & Sale Items
+  if (options.importSales && bundle.sales.length > 0) {
+    const existingIds = new Set(currentSnap.sales.map((s) => s.id));
+    const importedNos = new Set(bundle.sales.map((s) => s.invoiceNo.trim().toUpperCase()));
+    const touchedSales = nextSnapshot.sales.filter(
+      (s) => !existingIds.has(s.id) || importedNos.has(s.invoiceNo.trim().toUpperCase())
+    );
+    for (const s of touchedSales) {
+      const { error: sErr } = await sb.from('sales').upsert(
+        {
+          id: s.id,
+          doc_type: s.docType,
+          invoice_no: s.invoiceNo,
+          sale_date: s.saleDate,
+          party_id: s.partyId ?? null,
+          customer_name: s.customerName,
+          customer_mobile: s.customerMobile,
+          pricing_mode: s.pricingMode,
+          subtotal: s.subtotal,
+          item_discount_total: s.itemDiscountTotal,
+          bill_discount_value: s.billDiscountValue,
+          bill_discount_type: s.billDiscountType,
+          bill_discount_amount: s.billDiscountAmount,
+          additional_charges: s.additionalCharges,
+          net_total: s.netTotal,
+          amount_received: s.amountReceived,
+          balance_due: s.balanceDue,
+          payment_mode: s.paymentMode,
+          payment_split: s.paymentSplit,
+          remarks: s.remarks,
+        },
+        { onConflict: 'id' }
+      );
+      if (sErr) throw sErr;
+
+      await sb.from('sale_items').delete().eq('sale_id', s.id);
+      if (s.items.length > 0) {
+        const { error: liErr } = await sb.from('sale_items').insert(
+          s.items.map((l) => ({
+            sale_id: s.id,
+            item_id: l.itemId ?? null,
+            barcode: l.barcode,
+            item_name: l.itemName,
+            size_range: l.sizeRange,
+            qty: l.qty,
+            unit: l.unit,
+            unit_price: l.unitPrice,
+            discount_value: l.discountValue,
+            discount_type: l.discountType,
+            discount_amount: l.discountAmount,
+            tax_rate: 0,
+            line_total: l.lineTotal,
+            purchase_price_snapshot: l.purchasePriceSnapshot,
+          }))
+        );
+        if (liErr) throw liErr;
+      }
+    }
+  }
+
+  // 4. Upsert Imported Purchases & Purchase Items
+  if (options.importPurchases && bundle.purchases.length > 0) {
+    const existingIds = new Set(currentSnap.purchases.map((p) => p.id));
+    const importedNos = new Set(bundle.purchases.map((p) => p.purchaseNo.trim().toUpperCase()));
+    const touchedPurchases = nextSnapshot.purchases.filter(
+      (p) => !existingIds.has(p.id) || importedNos.has(p.purchaseNo.trim().toUpperCase())
+    );
+    for (const p of touchedPurchases) {
+      const { error: pErr } = await sb.from('purchases').upsert(
+        {
+          id: p.id,
+          purchase_no: p.purchaseNo,
+          supplier_bill_no: p.supplierBillNo,
+          purchase_date: p.purchaseDate,
+          party_id: p.partyId ?? null,
+          supplier_name: p.supplierName,
+          total_amount: p.totalAmount,
+          amount_paid: p.amountPaid,
+          balance_due: p.balanceDue,
+          payment_mode: p.paymentMode,
+          notes: p.notes,
+        },
+        { onConflict: 'id' }
+      );
+      if (pErr) throw pErr;
+
+      await sb.from('purchase_items').delete().eq('purchase_id', p.id);
+      if (p.items.length > 0) {
+        const { error: piErr } = await sb.from('purchase_items').insert(
+          p.items.map((l) => ({
+            purchase_id: p.id,
+            item_id: l.itemId ?? null,
+            barcode: l.barcode,
+            item_name: l.itemName,
+            size_range: l.sizeRange,
+            qty: l.qty,
+            unit: l.unit,
+            purchase_rate: l.purchaseRate,
+            retail_price_snapshot: l.retailPriceSnapshot,
+            wholesale_price_snapshot: l.wholesalePriceSnapshot,
+            line_total: l.lineTotal,
+          }))
+        );
+        if (piErr) throw piErr;
+      }
+    }
+  }
+
+  // 5. Insert Newly Added Payments
+  if (options.importPayments && bundle.payments.length > 0) {
+    const existingIds = new Set(currentSnap.payments.map((p) => p.id));
+    const addedPayments = nextSnapshot.payments.filter((p) => !existingIds.has(p.id));
+    if (addedPayments.length > 0) {
+      const { error: payErr } = await sb.from('payments').insert(
+        addedPayments.map((p) => ({
+          id: p.id,
+          payment_type: p.paymentType,
+          payment_date: p.paymentDate,
+          party_id: p.partyId ?? null,
+          party_name: p.partyName,
+          amount: p.amount,
+          mode: p.mode,
+          notes: p.notes,
+        }))
+      );
+      if (payErr) throw payErr;
+    }
+  }
+
+  // 6. Advance nextInvoiceNo & nextPurchaseNo in shop_settings
+  await saveSettings(nextSnapshot.settings);
+  return result;
 }

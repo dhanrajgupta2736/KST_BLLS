@@ -4,12 +4,14 @@ import {
   ArrowUpRight,
   ChevronRight,
   MessageCircle,
+  Pencil,
   Printer,
   Tag,
 } from 'lucide-react';
-import type { AppDataSnapshot } from '../types';
+import type { AppDataSnapshot, Sale } from '../types';
 import { computeStockValuation } from '../lib/calculations';
 import { formatDateShort, formatInr, toLocalDateInputValue } from '../lib/format';
+import { formatPaymentModeLabel, getReceiptCustomerDisplay } from '../lib/printLayouts';
 import type { WhatsAppState } from '../lib/whatsappClient';
 import type { NavSection } from './Layout';
 
@@ -18,6 +20,7 @@ interface DashboardProps {
   waStatus: WhatsAppState;
   onOpenWhatsAppModal: () => void;
   onNavigate: (tab: NavSection) => void;
+  onEditSale: (sale: Sale) => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -25,6 +28,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   waStatus,
   onOpenWhatsAppModal,
   onNavigate,
+  onEditSale,
 }) => {
   const [chartDaysCount, setChartDaysCount] = React.useState<14 | 30>(14);
 
@@ -391,25 +395,40 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <th className="py-2 px-3">Party</th>
                   <th className="py-2 px-3">Mode</th>
                   <th className="py-2 px-3 text-right">Amount</th>
+                  <th className="py-2 px-3 text-right">Edit</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
-                {data.sales.slice(0, 5).map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50">
-                    <td className="py-2 px-3 text-slate-600">{formatDateShort(s.saleDate)}</td>
-                    <td className="py-2 px-3 font-semibold text-slate-900">#{s.invoiceNo}</td>
-                    <td className="py-2 px-3">
-                      <span className="font-medium text-slate-800">{s.customerName}</span>
-                      {s.pricingMode === 'WHOLESALE' && (
-                        <span className="ml-1.5 text-[10px] font-bold text-amber-700">[WS]</span>
-                      )}
-                    </td>
-                    <td className="py-2 px-3 text-slate-600">{s.paymentMode}</td>
-                    <td className="py-2 px-3 text-right font-bold text-slate-900">
-                      {formatInr(s.netTotal)}
-                    </td>
-                  </tr>
-                ))}
+                {data.sales.slice(0, 5).map((s) => {
+                  const cust = getReceiptCustomerDisplay(s);
+                  return (
+                    <tr key={s.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 text-slate-600">{formatDateShort(s.saleDate)}</td>
+                      <td className="py-2 px-3 font-semibold text-slate-900">#{s.invoiceNo}</td>
+                      <td className="py-2 px-3">
+                        <span className="font-medium text-slate-800">{cust.primaryLabel}</span>
+                        {s.pricingMode === 'WHOLESALE' && (
+                          <span className="ml-1.5 text-[10px] font-bold text-amber-700">[WS]</span>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-slate-600">{formatPaymentModeLabel(s)}</td>
+                      <td className="py-2 px-3 text-right font-bold text-slate-900">
+                        {formatInr(s.netTotal)}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onEditSale(s)}
+                          title={`Edit Bill #${s.invoiceNo}`}
+                          aria-label={`Edit Bill #${s.invoiceNo}`}
+                          className="p-1 rounded bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

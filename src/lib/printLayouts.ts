@@ -29,6 +29,8 @@ export const DEFAULT_TAG_POLICY_LINES = {
   policyLine3: '# NO BILL NO EXCHANGE',
 } as const;
 
+export const DEFAULT_WA_GROUP_URL = 'https://rb.gy/qgbnhk';
+
 export const DEFAULT_RECEIPT_CONFIG: ReceiptConfig = {
   pageSize: 'CUSTOM',
   customChars: 57,
@@ -38,15 +40,69 @@ export const DEFAULT_RECEIPT_CONFIG: ReceiptConfig = {
   shopEmail: 'aicg.kalasurbhi@gmail.com',
   showLogo: true,
   showMrp: true,
-  showPlaceOfSupply: true,
+  showPlaceOfSupply: false,
   showCurrentBalance: true,
+  waGroupInviteUrl: DEFAULT_WA_GROUP_URL,
 };
 
 export function getResolvedReceiptConfig(settings: ShopSettings): ReceiptConfig {
   return {
     ...DEFAULT_RECEIPT_CONFIG,
     ...(settings.receiptConfig ?? {}),
+    waGroupInviteUrl:
+      settings.receiptConfig?.waGroupInviteUrl !== undefined
+        ? settings.receiptConfig.waGroupInviteUrl
+        : DEFAULT_WA_GROUP_URL,
   };
+}
+
+/**
+ * Formats customer display on printed/shared bills:
+ * if customer gave a mobile number and has no separate party name (i.e. Walk-in Customer),
+ * prints the mobile number instead of "Walk-in Customer".
+ */
+export function getReceiptCustomerDisplay(
+  sale: Pick<Sale, 'customerName' | 'customerMobile'>
+): { primaryLabel: string; phoneLine: string | null } {
+  const rawName = (sale.customerName || '').trim();
+  const rawMobile = (sale.customerMobile || '').trim();
+  const isWalkIn = !rawName || /^walk[-\s]?in(\s+customer)?$/i.test(rawName);
+  const nameDigits = rawName.replace(/\D/g, '');
+  const mobileDigits = rawMobile.replace(/\D/g, '');
+  const nameIsJustMobile =
+    Boolean(mobileDigits) &&
+    nameDigits === mobileDigits &&
+    rawName.replace(/[\d\s+\-()]/g, '') === '';
+
+  if (rawMobile) {
+    if (isWalkIn || nameIsJustMobile) {
+      return { primaryLabel: rawMobile, phoneLine: null };
+    }
+    return { primaryLabel: rawName, phoneLine: rawMobile };
+  }
+  return { primaryLabel: rawName || 'Walk-in Customer', phoneLine: null };
+}
+
+export function formatSinglePaymentMode(mode: string): string {
+  const m = (mode || 'CASH').toUpperCase();
+  if (m === 'CASH') return 'CASH';
+  if (m === 'PHONEPE' || m === 'UPI' || m === 'GPAY') return 'PHONEPE';
+  if (m === 'CARD') return 'CARD SWIPE';
+  if (m === 'BANK') return 'BANK TRANSFER';
+  if (m === 'CREDIT') return 'CREDIT';
+  return m;
+}
+
+export function formatPaymentModeLabel(
+  sale: Pick<Sale, 'paymentMode' | 'paymentSplit'>
+): string {
+  if (sale.paymentMode === 'SPLIT' && sale.paymentSplit && sale.paymentSplit.length > 0) {
+    const parts = sale.paymentSplit
+      .filter((s) => s.amount > 0)
+      .map((s) => `${formatSinglePaymentMode(s.mode)} ${formatReceiptNumber(s.amount)}`);
+    if (parts.length > 0) return parts.join(' + ');
+  }
+  return formatSinglePaymentMode(sale.paymentMode);
 }
 
 export interface ResolvedLabelCalibration extends LabelCalibration {
@@ -268,27 +324,9 @@ export function buildReceiptSummaryRows(
       value: formatReceiptNumber(sale.subtotal),
     });
 
-    if (sale.itemDiscountTotal > 0) {
-      rows.push({
-        label: 'Disc.',
-        value: `-${formatReceiptNumber(sale.itemDiscountTotal)}`,
-      });
-    }
-
-    if (sale.billDiscountAmount > 0) {
-      const discLabel =
-        sale.billDiscountType === 'PERCENT'
-          ? `Disc.(${formatReceiptNumber(sale.billDiscountValue)}%)`
-          : 'Disc.(Flat)';
-      rows.push({
-        label: discLabel,
-        value: `-${formatReceiptNumber(sale.billDiscountAmount)}`,
-      });
-    }
-
     if (totalDisc > 0) {
       rows.push({
-        label: 'Total Disc.',
+        label: 'Disc.',
         value: `-${formatReceiptNumber(totalDisc)}`,
       });
     }
@@ -365,10 +403,8 @@ export function buildThermalReceiptHtml(
     .replace(/\[EXCHANGE of Bill #[^\]]+\]\s*·?\s*/i, '')
     .trim();
   const summaryRows = buildReceiptSummaryRows(sale, cfg, context);
-
-  const placeOfSupply =
-    context?.placeOfSupply ||
-    (cfg.shopState ? cfg.shopState.replace(/^\d+-/, '').trim() : 'Maharashtra');
+  const customerDisplay = getReceiptCustomerDisplay(sale);
+  const paymentModeText = formatPaymentModeLabel(sale);
 
   const rowsHtml = sale.items
     .map((line, i) => {
@@ -495,6 +531,15 @@ export function buildThermalReceiptHtml(
   .sum-colon { width: 6%; text-align: center; }
   .sum-val { width: 36%; text-align: right; white-space: nowrap; }
   .sum-bold td { font-weight: 700; }
+  .pay-mode {
+    margin-top: 6px;
+    padding-top: 4px;
+    border-top: 1px dashed #222;
+    font-size: ${Math.max(8.4, baseFontPx - 0.3)}px;
+    font-weight: 700;
+    text-align: center;
+    letter-spacing: 0.2px;
+  }
   .remarks { margin-top: 6px; font-size: ${Math.max(8, baseFontPx - 1)}px; border-top: 1px dashed #999; padding-top: 4px; }
   .footer { margin-top: 8px; text-align: center; font-size: ${Math.max(8, baseFontPx - 1)}px; color: #222; }
 </style>
@@ -529,16 +574,11 @@ export function buildThermalReceiptHtml(
   <table class="meta-table">
     <tr>
       <td class="meta-left">
-        <div class="b">${escapeHtml(sale.customerName)}</div>
-        ${sale.customerMobile ? `<div>Ph. No.: ${escapeHtml(sale.customerMobile)}</div>` : ''}
+        <div class="b">${escapeHtml(customerDisplay.primaryLabel)}</div>
+        ${customerDisplay.phoneLine ? `<div>Ph. No.: ${escapeHtml(customerDisplay.phoneLine)}</div>` : ''}
         ${
           context?.customerAddress
             ? `<div class="b">Bill To:</div><div>${escapeHtml(context.customerAddress)}</div>`
-            : ''
-        }
-        ${
-          cfg.showPlaceOfSupply && placeOfSupply
-            ? `<div class="b">Place of Supply:</div><div>${escapeHtml(placeOfSupply)}</div>`
             : ''
         }
       </td>
@@ -576,6 +616,8 @@ export function buildThermalReceiptHtml(
       ${summaryHtml}
     </tbody>
   </table>
+
+  <div class="pay-mode">Payment Mode: ${escapeHtml(paymentModeText)}</div>
 
   ${displayRemarks ? `<div class="remarks"><b>Note:</b> ${escapeHtml(displayRemarks)}</div>` : ''}
   ${settings.receiptFooter ? `<div class="footer">${escapeHtml(settings.receiptFooter)}</div>` : ''}

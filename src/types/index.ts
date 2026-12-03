@@ -39,6 +39,7 @@ export interface ReceiptConfig {
   showMrp: boolean;
   showPlaceOfSupply: boolean;
   showCurrentBalance: boolean;
+  waGroupInviteUrl?: string;
 }
 
 export type WhatsAppProvider = 'QR_PACED' | 'CLOUD_API';
@@ -237,11 +238,17 @@ export interface PosCartLine {
   unitPrice: number;
   discountValue: number;
   discountType: DiscountType;
+  isReturnLine?: boolean;
 }
 
 export interface PosBillTab {
   tabId: string;
   label: string;
+  editingSaleId?: string;
+  editingInvoiceNo?: string;
+  isExchange?: boolean;
+  exchangeOfSaleId?: string;
+  exchangeOfInvoiceNo?: string;
   saleDate: string;
   partyId?: string;
   customerQuery: string;

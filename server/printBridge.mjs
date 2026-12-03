@@ -220,6 +220,7 @@ const server = http.createServer(async (req, res) => {
       const resSend = await sendWhatsAppMessage({
         mobile: body.mobile,
         text: body.text,
+        imageBase64: body.imageBase64,
       });
       sendJson(res, 200, resSend);
     } catch (err) {

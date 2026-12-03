@@ -3,8 +3,10 @@ import type { Sale, ShopSettings } from '../types';
 import { KST_LOGO_DATA_URI } from '../lib/kstLogo';
 import {
   buildReceiptSummaryRows,
+  formatPaymentModeLabel,
   formatReceiptDateParts,
   formatReceiptNumber,
+  getReceiptCustomerDisplay,
   getReceiptFontSizePx,
   getReceiptWidthMm,
   getResolvedReceiptConfig,
@@ -47,10 +49,8 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
     .replace(/\[EXCHANGE of Bill #[^\]]+\]\s*·?\s*/i, '')
     .trim();
   const summaryRows = buildReceiptSummaryRows(sale, cfg, context);
-
-  const placeOfSupply =
-    context?.placeOfSupply ||
-    (cfg.shopState ? cfg.shopState.replace(/^\d+-/, '').trim() : 'Maharashtra');
+  const customerDisplay = getReceiptCustomerDisplay(sale);
+  const paymentModeText = formatPaymentModeLabel(sale);
 
   // Scale paper card width proportionally to thermal page width (58mm -> ~265px, 78mm -> ~345px, 88mm -> ~380px)
   const previewMaxWidthPx = Math.max(255, Math.min(390, Math.round(pageWidthMm * 4.45)));
@@ -127,18 +127,12 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
         style={{ fontSize: `${Math.max(8.5, baseFontPx - 0.5)}px` }}
       >
         <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="font-bold text-neutral-950 break-words">{sale.customerName}</div>
-          {sale.customerMobile && <div>Ph. No.: {sale.customerMobile}</div>}
+          <div className="font-bold text-neutral-950 break-words">{customerDisplay.primaryLabel}</div>
+          {customerDisplay.phoneLine && <div>Ph. No.: {customerDisplay.phoneLine}</div>}
           {context?.customerAddress && (
             <>
               <div className="font-bold text-neutral-950 pt-0.5">Bill To:</div>
               <div className="break-words">{context.customerAddress}</div>
-            </>
-          )}
-          {cfg.showPlaceOfSupply && placeOfSupply && (
-            <>
-              <div className="font-bold text-neutral-950 pt-0.5">Place of Supply:</div>
-              <div>{placeOfSupply}</div>
             </>
           )}
         </div>
@@ -253,6 +247,13 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
           ))}
         </tbody>
       </table>
+
+      <div
+        className="border-t border-dashed border-neutral-800 mt-2 pt-1.5 text-center font-bold text-neutral-950"
+        style={{ fontSize: `${Math.max(8.4, baseFontPx - 0.3)}px` }}
+      >
+        Payment Mode: {paymentModeText}
+      </div>
 
       {displayRemarks && (
         <div

@@ -5,6 +5,7 @@ import {
   MessageCircle,
   Plus,
   Search,
+  Upload,
   Wallet,
   X,
 } from 'lucide-react';
@@ -18,12 +19,14 @@ interface PartiesPageProps {
     party: Omit<Party, 'id' | 'createdAt' | 'currentBalance'> & { id?: string }
   ) => Promise<Party>;
   onRecordPayment: (payment: Omit<PaymentRecord, 'id'>) => Promise<void>;
+  onOpenVyaparImport?: () => void;
 }
 
 export const PartiesPage: React.FC<PartiesPageProps> = ({
   data,
   onSaveParty,
   onRecordPayment,
+  onOpenVyaparImport,
 }) => {
   const [search, setSearch] = React.useState('');
   const [typeFilter, setTypeFilter] = React.useState<'ALL' | PartyType>('ALL');
@@ -150,13 +153,24 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-bold text-slate-900">Parties & Khata</h1>
-        <button
-          type="button"
-          onClick={openNew}
-          className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> Add Party
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenVyaparImport && (
+            <button
+              type="button"
+              onClick={onOpenVyaparImport}
+              className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" /> Import Vyapar
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openNew}
+            className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Add Party
+          </button>
+        </div>
       </div>
 
       {toast && (

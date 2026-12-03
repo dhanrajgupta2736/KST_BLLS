@@ -9,6 +9,7 @@ import { PurchasesPage } from './components/PurchasesPage';
 import { PartiesPage } from './components/PartiesPage';
 import { CashAndReportsPage } from './components/CashAndReportsPage';
 import { SettingsPage } from './components/SettingsPage';
+import { VyaparImportPage } from './components/VyaparImportPage';
 import { WhatsAppConnectModal } from './components/WhatsAppConnectModal';
 import type { AppDataSnapshot, Item, Party, PaymentRecord, Purchase, Sale, ShopSettings } from './types';
 import {
@@ -17,17 +18,21 @@ import {
   createPurchase,
   createSale,
   deleteItem,
+  deleteSale,
   getStorageMode,
+  importVyaparBundle,
   loadSnapshot,
   markTagsPrinted,
   queueTags,
   recordPayment,
   removeTagQueueEntry,
   saveSettings,
+  updateSale,
   updateTagQueueQty,
   upsertItem,
   upsertParty,
 } from './lib/db';
+import type { ParsedVyaparBundle, VyaparMigrationOptions } from './lib/vyaparImport';
 import { getWhatsAppStatus, type WhatsAppState } from './lib/whatsappClient';
 
 export function App() {
@@ -36,6 +41,7 @@ export function App() {
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [globalSearch, setGlobalSearch] = React.useState('');
+  const [editingSale, setEditingSale] = React.useState<Sale | null>(null);
   const [waModalOpen, setWaModalOpen] = React.useState(false);
   const [waStatus, setWaStatus] = React.useState<WhatsAppState>({
     status: 'DISCONNECTED',
@@ -95,6 +101,25 @@ export function App() {
     const saved = await createSale(saleInput);
     await refresh();
     return saved;
+  }
+
+  async function handleUpdateSale(
+    saleId: string,
+    saleInput: Omit<Sale, 'id' | 'invoiceNo'> & { invoiceNo?: string }
+  ) {
+    const updated = await updateSale(saleId, saleInput);
+    await refresh();
+    return updated;
+  }
+
+  async function handleDeleteSale(saleId: string) {
+    await deleteSale(saleId);
+    await refresh();
+  }
+
+  function handleStartEditSale(sale: Sale) {
+    setEditingSale(sale);
+    setActiveTab('pos');
   }
 
   async function handleQuickCreateParty(input: {
@@ -214,6 +239,15 @@ export function App() {
     await refresh();
   }
 
+  async function handleVyaparMigration(
+    bundle: ParsedVyaparBundle,
+    options: VyaparMigrationOptions
+  ) {
+    const res = await importVyaparBundle(bundle, options);
+    await refresh();
+    return res;
+  }
+
   function handleGlobalSearch(q: string) {
     setGlobalSearch(q);
     if (!q.trim() || activeTab !== 'dashboard') return;
@@ -245,12 +279,16 @@ export function App() {
             waStatus={waStatus}
             onOpenWhatsAppModal={() => setWaModalOpen(true)}
             onNavigate={setActiveTab}
+            onEditSale={handleStartEditSale}
           />
         )}
         {activeTab === 'pos' && (
           <PosScreen
             data={data}
+            editingSale={editingSale}
+            onClearEditingSale={() => setEditingSale(null)}
             onSaveSale={handleSaveSale}
+            onUpdateSale={handleUpdateSale}
             onQuickCreateParty={handleQuickCreateParty}
           />
         )}
@@ -291,6 +329,9 @@ export function App() {
             data={data}
             onCollectPayment={handleRecordPayment}
             onSaveSale={handleSaveSale}
+            onEditSale={handleStartEditSale}
+            onDeleteSale={handleDeleteSale}
+            onOpenVyaparImport={() => setActiveTab('vyapar-import')}
           />
         )}
         {activeTab === 'purchases' && (
@@ -305,10 +346,19 @@ export function App() {
             data={data}
             onSaveParty={handleSaveParty}
             onRecordPayment={handleRecordPayment}
+            onOpenVyaparImport={() => setActiveTab('vyapar-import')}
           />
         )}
         {activeTab === 'reports' && (
           <CashAndReportsPage data={data} onTransfer={handleRecordPayment} />
+        )}
+        {activeTab === 'vyapar-import' && (
+          <VyaparImportPage
+            data={data}
+            storageMode={storageMode}
+            onCommitMigration={handleVyaparMigration}
+            onNavigate={setActiveTab}
+          />
         )}
         {activeTab === 'settings' && (
           <SettingsPage

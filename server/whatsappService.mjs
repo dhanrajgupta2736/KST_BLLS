@@ -201,7 +201,7 @@ export async function disconnectWhatsApp() {
   return getWhatsAppStatus();
 }
 
-async function performPacedSend({ mobile, text }) {
+async function performPacedSend({ mobile, text, imageBase64 }) {
   if (!sock || state.status !== 'CONNECTED') {
     throw new Error('WhatsApp is not connected. Scan the QR code first.');
   }
@@ -215,7 +215,7 @@ async function performPacedSend({ mobile, text }) {
 
   const digits = normalizePhoneDigits(mobile);
   const msgText = String(text || '').trim();
-  if (!msgText) {
+  if (!msgText && !imageBase64) {
     throw new Error('Message text is empty');
   }
 
@@ -250,7 +250,16 @@ async function performPacedSend({ mobile, text }) {
     // ignore
   }
 
-  await sock.sendMessage(found.jid, { text: msgText });
+  if (imageBase64 && typeof imageBase64 === 'string') {
+    const imgBuf = Buffer.from(imageBase64, 'base64');
+    await sock.sendMessage(found.jid, {
+      image: imgBuf,
+      caption: msgText,
+      mimetype: 'image/png',
+    });
+  } else {
+    await sock.sendMessage(found.jid, { text: msgText });
+  }
   recentSentHashes.set(hash, Date.now());
   dailyTracker.count += 1;
 

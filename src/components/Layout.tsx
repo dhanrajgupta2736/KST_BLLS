@@ -13,6 +13,7 @@ import {
   Settings,
   ShoppingBag,
   Tag,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ export type NavSection =
   | 'purchases'
   | 'parties'
   | 'reports'
+  | 'vyapar-import'
   | 'settings';
 
 interface LayoutProps {
@@ -55,6 +57,7 @@ const NAV_ITEMS: Array<{
   { id: 'sales', label: 'Sale Invoices', icon: Receipt },
   { id: 'purchases', label: 'Purchase Bills', icon: ShoppingBag },
   { id: 'reports', label: 'Cash & Reports', icon: BarChart3 },
+  { id: 'vyapar-import', label: 'Vyapar Import', icon: Upload },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

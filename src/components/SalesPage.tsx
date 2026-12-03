@@ -1,12 +1,17 @@
 import React from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
   Download,
   Eye,
+  ImageDown,
   MessageCircle,
+  Pencil,
   Printer,
   Search,
+  Trash2,
+  Upload,
   Wallet,
   X,
 } from 'lucide-react';
@@ -15,9 +20,14 @@ import { exportSalesToExcel } from '../lib/excel';
 import { formatDateTimeShort, formatInr, toLocalDateInputValue } from '../lib/format';
 import { printReceipt } from '../lib/printerBridge';
 import { formatBillWhatsAppMessage, sendWhatsAppSmart } from '../lib/whatsappClient';
+import { renderInvoicePngDataUrl } from '../lib/invoiceImage';
 import { ReceiptPreviewCard } from './ReceiptPreviewCard';
 import { ExchangeModal } from './ExchangeModal';
-import type { ReceiptRenderContext } from '../lib/printLayouts';
+import {
+  formatPaymentModeLabel,
+  getReceiptCustomerDisplay,
+  type ReceiptRenderContext,
+} from '../lib/printLayouts';
 import {
   buildReturnableLines,
   getExchangeRefInvoiceNo,
@@ -28,12 +38,18 @@ interface SalesPageProps {
   data: AppDataSnapshot;
   onCollectPayment: (payment: Omit<PaymentRecord, 'id'>) => Promise<void>;
   onSaveSale: (sale: Omit<Sale, 'id' | 'invoiceNo'>) => Promise<Sale>;
+  onEditSale: (sale: Sale) => void;
+  onDeleteSale: (saleId: string) => Promise<void>;
+  onOpenVyaparImport?: () => void;
 }
 
 export const SalesPage: React.FC<SalesPageProps> = ({
   data,
   onCollectPayment,
   onSaveSale,
+  onEditSale,
+  onDeleteSale,
+  onOpenVyaparImport,
 }) => {
   const today = toLocalDateInputValue();
   const [datePreset, setDatePreset] = React.useState<'TODAY' | 'MONTH' | 'ALL' | 'CUSTOM'>('ALL');
@@ -42,7 +58,9 @@ export const SalesPage: React.FC<SalesPageProps> = ({
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'ALL' | 'PAID' | 'UNPAID'>('ALL');
   const [selectedSale, setSelectedSale] = React.useState<Sale | null>(null);
-  const [modalTab, setModalTab] = React.useState<'RECEIPT' | 'DETAILS'>('RECEIPT');
+  const [modalTab, setModalTab] = React.useState<'RECEIPT' | 'WHATSAPP' | 'DETAILS'>('RECEIPT');
+  const [deleteTargetSale, setDeleteTargetSale] = React.useState<Sale | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
   const [collectSale, setCollectSale] = React.useState<Sale | null>(null);
   const [collectAmount, setCollectAmount] = React.useState('');
   const [collectMode, setCollectMode] = React.useState<'CASH' | 'PHONEPE' | 'BANK'>('CASH');
@@ -104,17 +122,54 @@ export const SalesPage: React.FC<SalesPageProps> = ({
       return;
     }
     const text = formatBillWhatsAppMessage(sale, data.settings);
-    const res = await sendWhatsAppSmart(sale.customerMobile, text, data.settings, sale);
+    const res = await sendWhatsAppSmart(
+      sale.customerMobile,
+      text,
+      data.settings,
+      sale,
+      getReceiptContext(sale)
+    );
     if (res.ok) {
       notify(
         res.method === 'CLOUD_API'
           ? `Bill #${sale.invoiceNo} sent via Official WhatsApp API!`
           : res.method === 'DIRECT'
-            ? `Bill #${sale.invoiceNo} sent via WhatsApp Connect!`
+            ? `Bill #${sale.invoiceNo} (image + text) sent via WhatsApp Connect!`
             : `Opened WhatsApp Web for #${sale.invoiceNo}`
       );
     } else {
       notify(res.error || 'Could not send WhatsApp message');
+    }
+  }
+
+  function downloadInvoicePng(sale: Sale) {
+    const dataUrl = renderInvoicePngDataUrl(sale, data.settings, getReceiptContext(sale));
+    if (!dataUrl) {
+      notify('Could not generate invoice image');
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = `KST_Invoice_${sale.invoiceNo}.png`;
+    link.click();
+    notify(`Downloaded Invoice #${sale.invoiceNo} PNG`);
+  }
+
+  async function confirmDeleteSale() {
+    if (!deleteTargetSale || deleting) return;
+    setDeleting(true);
+    try {
+      const invNo = deleteTargetSale.invoiceNo;
+      await onDeleteSale(deleteTargetSale.id);
+      if (selectedSale?.id === deleteTargetSale.id) {
+        setSelectedSale(null);
+      }
+      setDeleteTargetSale(null);
+      notify(`Deleted Bill #${invNo} and restored stock & balances`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to delete bill');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -133,6 +188,15 @@ export const SalesPage: React.FC<SalesPageProps> = ({
           >
             <ArrowLeftRight className="w-4 h-4" /> New Exchange
           </button>
+          {onOpenVyaparImport && (
+            <button
+              type="button"
+              onClick={onOpenVyaparImport}
+              className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-4 h-4" /> Import Vyapar
+            </button>
+          )}
           <button
             type="button"
             onClick={() => exportSalesToExcel(filtered)}
@@ -276,17 +340,24 @@ export const SalesPage: React.FC<SalesPageProps> = ({
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
-                        <span className="font-semibold text-slate-800">{sale.customerName}</span>
-                        {sale.customerMobile && (
-                          <span className="text-slate-500 ml-1">({sale.customerMobile})</span>
-                        )}
+                        {(() => {
+                          const cust = getReceiptCustomerDisplay(sale);
+                          return (
+                            <>
+                              <span className="font-semibold text-slate-800">{cust.primaryLabel}</span>
+                              {cust.phoneLine && (
+                                <span className="text-slate-500 ml-1">({cust.phoneLine})</span>
+                              )}
+                            </>
+                          );
+                        })()}
                         {sale.pricingMode === 'WHOLESALE' && (
                           <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
                             WS
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-600">{sale.paymentMode}</td>
+                      <td className="py-2.5 px-3 text-slate-600">{formatPaymentModeLabel(sale)}</td>
                       <td className="py-2.5 px-3 text-right font-bold text-slate-900">
                         {formatInr(sale.netTotal)}
                       </td>
@@ -370,9 +441,28 @@ export const SalesPage: React.FC<SalesPageProps> = ({
                             type="button"
                             onClick={() => void shareOnWhatsApp(sale)}
                             title="Send Bill on WhatsApp"
+                            aria-label={`Send Invoice #${sale.invoiceNo} on WhatsApp`}
                             className="p-1.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onEditSale(sale)}
+                            title="Edit Bill"
+                            aria-label={`Edit Invoice #${sale.invoiceNo}`}
+                            className="p-1.5 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTargetSale(sale)}
+                            title="Delete Bill"
+                            aria-label={`Delete Invoice #${sale.invoiceNo}`}
+                            className="p-1.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </td>
@@ -385,20 +475,40 @@ export const SalesPage: React.FC<SalesPageProps> = ({
         </div>
       </div>
 
-      {/* View Invoice Details & Thermal Receipt Preview Modal */}
+      {/* View Invoice Details, Thermal Receipt & WhatsApp Preview Modal */}
       {selectedSale && (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-xl p-5 space-y-3 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl p-5 space-y-3 max-h-[92vh] overflow-y-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   Invoice #{selectedSale.invoiceNo}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {formatDateTimeShort(selectedSale.saleDate)} • {selectedSale.customerName}
+                  {formatDateTimeShort(selectedSale.saleDate)} •{' '}
+                  {getReceiptCustomerDisplay(selectedSale).primaryLabel} •{' '}
+                  {formatPaymentModeLabel(selectedSale)}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedSale;
+                    setSelectedSale(null);
+                    onEditSale(target);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteTargetSale(selectedSale)}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
                 <button
                   type="button"
                   onClick={async () => {
@@ -422,7 +532,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({
                   type="button"
                   aria-label="Close invoice preview"
                   onClick={() => setSelectedSale(null)}
-                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer ml-1"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -440,6 +550,17 @@ export const SalesPage: React.FC<SalesPageProps> = ({
                 }`}
               >
                 Thermal Receipt Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('WHATSAPP')}
+                className={`px-3 py-1.5 cursor-pointer border-l border-slate-300 ${
+                  modalTab === 'WHATSAPP'
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                WhatsApp Message &amp; Image
               </button>
               <button
                 type="button"
@@ -461,6 +582,44 @@ export const SalesPage: React.FC<SalesPageProps> = ({
                   settings={data.settings}
                   context={getReceiptContext(selectedSale)}
                 />
+              </div>
+            ) : modalTab === 'WHATSAPP' ? (
+              <div className="bg-[#efeae2] rounded-lg p-4 space-y-3">
+                <div className="bg-white rounded-lg shadow-xs border border-slate-200 p-3 max-w-md mx-auto space-y-2.5">
+                  {(() => {
+                    const imgUri = renderInvoicePngDataUrl(
+                      selectedSale,
+                      data.settings,
+                      getReceiptContext(selectedSale)
+                    );
+                    return imgUri ? (
+                      <img
+                        src={imgUri}
+                        alt={`Invoice #${selectedSale.invoiceNo} WhatsApp Bill`}
+                        className="w-full rounded border border-slate-200"
+                      />
+                    ) : null;
+                  })()}
+                  <pre className="whitespace-pre-wrap font-sans text-xs text-slate-800 leading-relaxed">
+                    {formatBillWhatsAppMessage(selectedSale, data.settings)}
+                  </pre>
+                </div>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void shareOnWhatsApp(selectedSale)}
+                    className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" /> Send on WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadInvoicePng(selectedSale)}
+                    className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ImageDown className="w-3.5 h-3.5" /> Download Bill Image
+                  </button>
+                </div>
               </div>
             ) : (
               <>
@@ -597,6 +756,54 @@ export const SalesPage: React.FC<SalesPageProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Delete Bill Confirmation Modal */}
+      {deleteTargetSale && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-bill-title"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-sm p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 id="delete-bill-title" className="text-sm font-bold text-slate-900">
+                  Delete Bill #{deleteTargetSale.invoiceNo}?
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Customer: <b>{getReceiptCustomerDisplay(deleteTargetSale).primaryLabel}</b> • Amount:{' '}
+                  <b>{formatInr(deleteTargetSale.netTotal)}</b>
+                </p>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  This permanently removes the invoice and automatically restores item stock, cash/UPI balances, and party balance.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTargetSale(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void confirmDeleteSale()}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                {deleting ? 'Deleting...' : 'Delete Bill'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

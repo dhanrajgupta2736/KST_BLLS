@@ -146,12 +146,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const sampleContext = React.useMemo(
     () => ({
       customerAddress: 'Main Cloth Market, Nashik',
-      placeOfSupply: receiptCfg.shopState
-        ? receiptCfg.shopState.replace(/^\d+-/, '').trim()
-        : 'Maharashtra',
       partyCurrentBalance: 800,
     }),
-    [receiptCfg.shopState]
+    []
   );
 
   async function handleSaveShop(e: React.FormEvent) {
@@ -367,14 +364,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
                   <input
                     type="checkbox"
-                    checked={receiptCfg.showPlaceOfSupply}
-                    onChange={(e) => updateReceiptCfg({ showPlaceOfSupply: e.target.checked })}
-                  />
-                  Place of Supply
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
-                  <input
-                    type="checkbox"
                     checked={receiptCfg.showCurrentBalance}
                     onChange={(e) => updateReceiptCfg({ showCurrentBalance: e.target.checked })}
                   />
@@ -461,6 +450,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     value={form.receiptFooter}
                     onChange={(e) => setForm({ ...form, receiptFooter: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="wa-group-url" className="block font-semibold text-slate-600 mb-1">
+                    WhatsApp Group Invite Link (Included in Customer WhatsApp Bill Message)
+                  </label>
+                  <input
+                    id="wa-group-url"
+                    type="url"
+                    value={receiptCfg.waGroupInviteUrl ?? ''}
+                    onChange={(e) => updateReceiptCfg({ waGroupInviteUrl: e.target.value })}
+                    placeholder="https://rb.gy/qgbnhk"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
                   />
                 </div>
                 <div>

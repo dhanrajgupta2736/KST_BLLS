@@ -35,7 +35,13 @@ import { ExchangeModal } from './ExchangeModal';
 
 interface PosScreenProps {
   data: AppDataSnapshot;
+  editingSale?: Sale | null;
+  onClearEditingSale?: () => void;
   onSaveSale: (sale: Omit<Sale, 'id' | 'invoiceNo'>) => Promise<Sale>;
+  onUpdateSale?: (
+    saleId: string,
+    sale: Omit<Sale, 'id' | 'invoiceNo'> & { invoiceNo?: string }
+  ) => Promise<Sale>;
   onQuickCreateParty: (input: {
     name: string;
     mobile: string;
@@ -72,13 +78,83 @@ function createEmptyBillTab(labelNo: number): PosBillTab {
   };
 }
 
+function createEditBillTab(sale: Sale, catalogItems: Item[]): PosBillTab {
+  const lines: PosCartLine[] = sale.items.map((line, idx) => {
+    const matched =
+      (line.itemId ? catalogItems.find((i) => i.id === line.itemId) : undefined) ??
+      catalogItems.find((i) => i.barcode.toUpperCase() === line.barcode.toUpperCase());
+    return {
+      uid: `edit-line-${idx}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      itemId: line.itemId ?? matched?.id,
+      barcode: line.barcode,
+      itemName: line.itemName,
+      sizeRange: line.sizeRange,
+      qty: line.qty,
+      unit: line.unit,
+      retailPrice: matched?.retailPrice ?? line.unitPrice,
+      retailDefaultDiscValue: matched?.defaultDiscountValue ?? line.discountValue,
+      retailDefaultDiscType: matched?.defaultDiscountType ?? line.discountType,
+      wholesalePrice: matched?.wholesalePrice ?? line.unitPrice,
+      purchasePrice: line.purchasePriceSnapshot ?? matched?.purchasePrice ?? 0,
+      mrp: line.mrp ?? matched?.mrp ?? line.unitPrice,
+      customRateOverride: true,
+      customDiscountOverride: true,
+      unitPrice: line.unitPrice,
+      discountValue: line.discountValue,
+      discountType: line.discountType,
+      isReturnLine: line.isReturnLine,
+    };
+  });
+
+  const isWalkIn =
+    !sale.customerName || /^walk[-\s]?in(\s+customer)?$/i.test(sale.customerName.trim());
+  const customerQuery =
+    !isWalkIn && sale.customerMobile && sale.customerName.trim() !== sale.customerMobile.trim()
+      ? `${sale.customerName} (${sale.customerMobile})`
+      : sale.customerMobile || (isWalkIn ? '' : sale.customerName);
+
+  return {
+    tabId: makeTabId(),
+    label: `Edit #${sale.invoiceNo}`,
+    editingSaleId: sale.id,
+    editingInvoiceNo: sale.invoiceNo,
+    isExchange: sale.isExchange,
+    exchangeOfSaleId: sale.exchangeOfSaleId,
+    exchangeOfInvoiceNo: sale.exchangeOfInvoiceNo,
+    saleDate: toLocalDateTimeInputValue(new Date(sale.saleDate)),
+    partyId: sale.partyId,
+    customerQuery,
+    customerName: sale.customerName || 'Walk-in Customer',
+    customerMobile: sale.customerMobile || '',
+    pricingMode: sale.pricingMode,
+    lines,
+    selectedLineUid: lines[0]?.uid ?? null,
+    billDiscountValue: sale.billDiscountValue,
+    billDiscountType: sale.billDiscountType,
+    additionalCharges: sale.additionalCharges,
+    paymentMode: sale.paymentMode,
+    amountReceived: sale.amountReceived,
+    paymentSplit:
+      sale.paymentSplit && sale.paymentSplit.length > 0
+        ? sale.paymentSplit
+        : [
+            { mode: 'CASH', amount: 0 },
+            { mode: 'PHONEPE', amount: 0 },
+          ],
+    remarks: sale.remarks || '',
+  };
+}
+
 export const PosScreen: React.FC<PosScreenProps> = ({
   data,
+  editingSale,
+  onClearEditingSale,
   onSaveSale,
+  onUpdateSale,
   onQuickCreateParty,
 }) => {
   const [tabs, setTabs] = React.useState<PosBillTab[]>(() => [
-    createEmptyBillTab(data.settings.nextInvoiceNo),
+    editingSale ? createEditBillTab(editingSale, data.items) : createEmptyBillTab(data.settings.nextInvoiceNo),
   ]);
   const [activeTabId, setActiveTabId] = React.useState<string>(() => tabs[0].tabId);
   const [scanInput, setScanInput] = React.useState('');
@@ -91,7 +167,11 @@ export const PosScreen: React.FC<PosScreenProps> = ({
   const [saving, setSaving] = React.useState(false);
   const [exchangeModalOpen, setExchangeModalOpen] = React.useState(false);
   const [toast, setToast] = React.useState<string | null>(null);
-  const [receivedTouched, setReceivedTouched] = React.useState<Record<string, boolean>>({});
+  const [receivedTouched, setReceivedTouched] = React.useState<Record<string, boolean>>(() =>
+    editingSale
+      ? { [tabs[0].tabId]: editingSale.amountReceived !== editingSale.netTotal }
+      : {}
+  );
 
   const [modalMode, setModalMode] = React.useState<
     | null
@@ -116,6 +196,29 @@ export const PosScreen: React.FC<PosScreenProps> = ({
 
   const activeTab = tabs.find((t) => t.tabId === activeTabId) ?? tabs[0];
   const summary = React.useMemo(() => computeBillSummary(activeTab), [activeTab]);
+
+  React.useEffect(() => {
+    if (!editingSale) return;
+    setTabs((prev) => {
+      const existing = prev.find((t) => t.editingSaleId === editingSale.id);
+      if (existing) {
+        setActiveTabId(existing.tabId);
+        return prev;
+      }
+      const editTab = createEditBillTab(editingSale, data.items);
+      setReceivedTouched((rt) => ({
+        ...rt,
+        [editTab.tabId]: editingSale.amountReceived !== editingSale.netTotal,
+      }));
+      setActiveTabId(editTab.tabId);
+      if (prev.length === 1 && !prev[0].editingSaleId && prev[0].lines.length === 0) {
+        return [editTab];
+      }
+      return [...prev, editTab];
+    });
+    onClearEditingSale?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingSale]);
 
   React.useEffect(() => {
     if (
@@ -338,8 +441,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                 .reduce((acc, s) => acc + Math.max(0, s.amount), 0)
             : activeTab.amountReceived;
 
-      const saved = await onSaveSale({
+      const salePayload: Omit<Sale, 'id' | 'invoiceNo'> & { invoiceNo?: string } = {
         docType: 'SALE',
+        ...(activeTab.editingInvoiceNo ? { invoiceNo: activeTab.editingInvoiceNo } : {}),
         saleDate: new Date(activeTab.saleDate || Date.now()).toISOString(),
         partyId: activeTab.partyId,
         customerName: activeTab.customerName || 'Walk-in Customer',
@@ -358,23 +462,40 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         paymentSplit: activeTab.paymentMode === 'SPLIT' ? activeTab.paymentSplit : [],
         remarks: activeTab.remarks,
         items: summary.computedLines,
-      });
+        ...(activeTab.isExchange
+          ? {
+              isExchange: true,
+              exchangeOfSaleId: activeTab.exchangeOfSaleId,
+              exchangeOfInvoiceNo: activeTab.exchangeOfInvoiceNo,
+            }
+          : {}),
+      };
 
-      const notes: string[] = [`Saved #${saved.invoiceNo}`];
+      const isEditing = Boolean(activeTab.editingSaleId && onUpdateSale);
+      const saved =
+        isEditing && activeTab.editingSaleId && onUpdateSale
+          ? await onUpdateSale(activeTab.editingSaleId, salePayload)
+          : await onSaveSale(salePayload);
+
+      const notes: string[] = [isEditing ? `Updated #${saved.invoiceNo}` : `Saved #${saved.invoiceNo}`];
+
+      const party = saved.partyId ? data.parties.find((p) => p.id === saved.partyId) : undefined;
+      const itemMrpByBarcode: Record<string, number> = {};
+      for (const it of data.items) {
+        itemMrpByBarcode[it.barcode.toUpperCase()] = it.mrp;
+      }
+      const receiptCtx = {
+        customerAddress: party?.address,
+        partyCurrentBalance: party
+          ? isEditing
+            ? party.currentBalance
+            : round2(party.currentBalance + saved.balanceDue)
+          : saved.balanceDue,
+        itemMrpByBarcode,
+      };
 
       if (andPrint) {
-        const party = saved.partyId ? data.parties.find((p) => p.id === saved.partyId) : undefined;
-        const itemMrpByBarcode: Record<string, number> = {};
-        for (const it of data.items) {
-          itemMrpByBarcode[it.barcode.toUpperCase()] = it.mrp;
-        }
-        const res = await printReceipt(saved, data.settings, true, {
-          customerAddress: party?.address,
-          partyCurrentBalance: party
-            ? round2(party.currentBalance + saved.balanceDue)
-            : saved.balanceDue,
-          itemMrpByBarcode,
-        });
+        const res = await printReceipt(saved, data.settings, true, receiptCtx);
         if (!res.success && res.failureReason) {
           notes.push(`Print: ${res.failureReason}`);
         } else {
@@ -384,7 +505,13 @@ export const PosScreen: React.FC<PosScreenProps> = ({
 
       if (sendWhatsAppOnSave && saved.customerMobile) {
         const waMsg = formatBillWhatsAppMessage(saved, data.settings);
-        const waRes = await sendWhatsAppSmart(saved.customerMobile, waMsg, data.settings, saved);
+        const waRes = await sendWhatsAppSmart(
+          saved.customerMobile,
+          waMsg,
+          data.settings,
+          saved,
+          receiptCtx
+        );
         if (waRes.ok) {
           notes.push(
             waRes.method === 'CLOUD_API'
@@ -405,7 +532,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         closeBillTab(activeTab.tabId);
       } else {
         const nextBlank = createEmptyBillTab(
-          Number(saved.invoiceNo) + 1 || data.settings.nextInvoiceNo + 1
+          isEditing
+            ? data.settings.nextInvoiceNo
+            : Number(saved.invoiceNo) + 1 || data.settings.nextInvoiceNo + 1
         );
         setTabs([nextBlank]);
         setActiveTabId(nextBlank.tabId);
@@ -648,6 +777,21 @@ export const PosScreen: React.FC<PosScreenProps> = ({
           </div>
         )}
       </div>
+
+      {activeTab.editingSaleId && (
+        <div className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shrink-0">
+          <div className="font-semibold">
+            Editing Bill <span className="font-bold">#{activeTab.editingInvoiceNo}</span> — saving will update invoice items, stock, and cash/party balances.
+          </div>
+          <button
+            type="button"
+            onClick={() => closeBillTab(activeTab.tabId)}
+            className="px-2.5 py-1 rounded bg-white border border-amber-300 hover:bg-amber-100 text-[11px] font-bold text-amber-900 cursor-pointer"
+          >
+            Cancel Edit
+          </button>
+        </div>
+      )}
 
       {/* Main Split Workspace */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -1018,7 +1162,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                 >
                   <option value="CASH">Cash</option>
                   <option value="PHONEPE">PhonePe / UPI</option>
-                  <option value="CARD">Card</option>
+                  <option value="CARD">Card Swipe</option>
                   <option value="BANK">Bank Transfer</option>
                   <option value="CREDIT">Credit (Udhaar)</option>
                   <option value="SPLIT">Split Payment</option>
@@ -1089,7 +1233,13 @@ export const PosScreen: React.FC<PosScreenProps> = ({
               onClick={() => void handleSaveBill(true)}
               className="w-full py-2.5 rounded bg-[#a7e3cb] hover:bg-[#93dabf] border border-[#7dc9ab] disabled:opacity-50 text-[#0c3b27] font-bold text-xs cursor-pointer transition"
             >
-              {saving ? 'Saving...' : 'Save & Print Bill [Ctrl+P]'}
+              {saving
+                ? activeTab.editingSaleId
+                  ? 'Updating...'
+                  : 'Saving...'
+                : activeTab.editingSaleId
+                  ? `Update & Print #${activeTab.editingInvoiceNo} [Ctrl+P]`
+                  : 'Save & Print Bill [Ctrl+P]'}
             </button>
 
             <div className="grid grid-cols-2 gap-2">
@@ -1099,7 +1249,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                 onClick={() => void handleSaveBill(false)}
                 className="py-2 rounded border border-[#d6dde8] bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs cursor-pointer"
               >
-                Save Only
+                {activeTab.editingSaleId ? 'Update Only' : 'Save Only'}
               </button>
               <button
                 type="button"
@@ -1184,7 +1334,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                     >
                       <option value="CASH">Cash</option>
                       <option value="PHONEPE">PhonePe / UPI</option>
-                      <option value="CARD">Card</option>
+                      <option value="CARD">Card Swipe</option>
                       <option value="BANK">Bank</option>
                       <option value="CREDIT">Credit (Udhaar)</option>
                     </select>
