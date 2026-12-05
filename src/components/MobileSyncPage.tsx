@@ -14,6 +14,7 @@ import {
   Laptop,
   Link2,
   Lock,
+  LogOut,
   QrCode,
   RefreshCw,
   Shield,
@@ -33,6 +34,7 @@ import {
   hashShopPin,
   isDeviceRecentlyActive,
   MIGRATION_002_REALTIME_SQL,
+  MIGRATION_003_AUTH_RLS_SQL,
   normalizePinInput,
   parseMobilePairingHash,
   readOfflineQueue,
@@ -45,6 +47,7 @@ import {
   getSavedSupabaseConfig,
   pushLocalDataToSupabase,
   saveSupabaseConfig,
+  signOutSupabase,
 } from '../lib/db';
 import {
   removeSyncDevice,
@@ -185,9 +188,11 @@ export const MobileSyncPage: React.FC<MobileSyncPageProps> = ({
       setSbKey(check.normalizedKey);
       await onCloudConfigChanged();
       notify(
-        res.migration002Ready
-          ? `Connected 24/7 Cloud Sync to ${res.shopName} (Realtime + Device Registry active)`
-          : `Connected to ${res.shopName}. Run Migration 002 below to enable instant <1s live push.`,
+        res.requiresAuth
+          ? 'Supabase connected (RLS active) — Sign in with your Owner Email & Password to unlock sync.'
+          : res.migration002Ready
+            ? `Connected 24/7 Cloud Sync to ${res.shopName} (Realtime + Device Registry active)`
+            : `Connected to ${res.shopName}. Run Migration 002 below to enable instant <1s live push.`,
         'ok'
       );
     } finally {
@@ -327,6 +332,15 @@ export const MobileSyncPage: React.FC<MobileSyncPageProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {isCloud && (
+            <button
+              type="button"
+              onClick={() => void signOutSupabase().then(onCloudConfigChanged)}
+              className="min-h-[40px] px-3 py-1.5 rounded-md border border-[#dde3ec] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Sign Out
+            </button>
+          )}
           {pinHash && (
             <button
               type="button"
@@ -522,11 +536,12 @@ export const MobileSyncPage: React.FC<MobileSyncPageProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
-                  2. Enable 24/7 Live Realtime in Supabase SQL Editor
+                  2. Enable 24/7 Live Realtime &amp; Security in Supabase SQL Editor
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Run <code className="bg-slate-100 px-1 py-0.5 rounded">001_init.sql</code> first, then run{' '}
-                  <code className="bg-slate-100 px-1 py-0.5 rounded">002_realtime_mobile_sync.sql</code> once for instant PC ↔ Mobile push updates.
+                  Run <code className="bg-slate-100 px-1 py-0.5 rounded">001_init.sql</code>,{' '}
+                  <code className="bg-slate-100 px-1 py-0.5 rounded">002_realtime_mobile_sync.sql</code>, and{' '}
+                  <code className="bg-slate-100 px-1 py-0.5 rounded">003_auth_rls_security.sql</code> in Supabase SQL Editor for live PC ↔ Mobile sync + authenticated Row Level Security.
                 </p>
               </div>
               {isCloud && (
@@ -559,16 +574,32 @@ export const MobileSyncPage: React.FC<MobileSyncPageProps> = ({
 
               <button
                 type="button"
+                onClick={() => void copyText('sql-003', MIGRATION_003_AUTH_RLS_SQL)}
+                className="min-h-[40px] px-3.5 py-2 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedId === 'sql-003' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-700" /> Copied Auth &amp; RLS SQL (003)
+                  </>
+                ) : (
+                  <>
+                    <Shield className="w-3.5 h-3.5" /> Copy Auth &amp; RLS SQL (003)
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowSqlBox((s) => !s)}
                 className="min-h-[40px] px-3 py-2 rounded-md border border-[#dde3ec] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
               >
-                {showSqlBox ? 'Hide SQL Script' : 'Preview SQL Script'}
+                {showSqlBox ? 'Hide SQL Script' : 'Preview SQL Scripts'}
               </button>
             </div>
 
             {showSqlBox && (
               <pre className="text-[11px] font-mono bg-slate-950 text-slate-100 rounded-md p-3 overflow-x-auto max-h-56 leading-relaxed">
-                {MIGRATION_002_REALTIME_SQL}
+                {`${MIGRATION_002_REALTIME_SQL}\n\n${MIGRATION_003_AUTH_RLS_SQL}`}
               </pre>
             )}
           </div>

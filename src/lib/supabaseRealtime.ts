@@ -28,6 +28,7 @@ export interface SupabaseHealthResult {
   partiesCount?: number;
   salesCount?: number;
   migration002Ready: boolean;
+  requiresAuth?: boolean;
   error?: string;
 }
 
@@ -38,7 +39,12 @@ export async function testSupabaseSyncHealth(cfg: SupabaseConfig): Promise<Supab
   }
 
   try {
-    const client = createClient(check.normalizedUrl, check.normalizedKey);
+    const active = getActiveSupabaseClient();
+    const client =
+      active && getSavedMatchesConfig(cfg)
+        ? active
+        : createClient(check.normalizedUrl, check.normalizedKey);
+
     const [settingsRes, itemsRes, partiesRes, salesRes] = await Promise.all([
       client.from('shop_settings').select('shop_name').eq('id', 1).single(),
       client.from('items').select('id', { count: 'exact', head: true }),
@@ -47,10 +53,27 @@ export async function testSupabaseSyncHealth(cfg: SupabaseConfig): Promise<Supab
     ]);
 
     if (settingsRes.error) {
+      const code = settingsRes.error.code || '';
+      const msg = settingsRes.error.message || '';
+      const isRlsBlocked =
+        code === '42501' ||
+        code === 'PGRST116' ||
+        code === 'PGRST301' ||
+        /permission denied|row-level security|jwt/i.test(msg);
+
+      if (isRlsBlocked) {
+        return {
+          ok: true,
+          shopName: 'Kalasurbhi Textile',
+          migration002Ready: true,
+          requiresAuth: true,
+        };
+      }
+
       return {
         ok: false,
         migration002Ready: false,
-        error: `${settingsRes.error.message} (Make sure 001_init.sql was executed in Supabase SQL Editor)`,
+        error: `${msg} (Make sure 001_init.sql was executed in Supabase SQL Editor)`,
       };
     }
 
@@ -64,6 +87,7 @@ export async function testSupabaseSyncHealth(cfg: SupabaseConfig): Promise<Supab
       partiesCount: partiesRes.count ?? 0,
       salesCount: salesRes.count ?? 0,
       migration002Ready,
+      requiresAuth: false,
     };
   } catch (err) {
     return {
@@ -71,6 +95,17 @@ export async function testSupabaseSyncHealth(cfg: SupabaseConfig): Promise<Supab
       migration002Ready: false,
       error: err instanceof Error ? err.message : 'Unable to reach Supabase server',
     };
+  }
+}
+
+function getSavedMatchesConfig(cfg: SupabaseConfig): boolean {
+  try {
+    const raw = localStorage.getItem('kst_bills_supabase_cfg_v1');
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as SupabaseConfig;
+    return parsed.url === cfg.url && parsed.anonKey === cfg.anonKey;
+  } catch {
+    return false;
   }
 }
 

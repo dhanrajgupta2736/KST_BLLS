@@ -1,4 +1,4 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   AppDataSnapshot,
   CashAccount,
@@ -99,6 +99,50 @@ export function getActiveSupabaseClient(): SupabaseClient | null {
 
 export function getStorageMode(): 'SUPABASE' | 'LOCAL' {
   return getSupabaseClient() ? 'SUPABASE' : 'LOCAL';
+}
+
+export async function getSupabaseAuthSession(): Promise<Session | null> {
+  const sb = getSupabaseClient();
+  if (!sb) return null;
+  const { data } = await sb.auth.getSession();
+  return data.session ?? null;
+}
+
+export async function signInSupabase(email: string, password: string): Promise<Session> {
+  const sb = getSupabaseClient();
+  if (!sb) throw new Error('Supabase is not configured');
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) throw error;
+  if (!data.session) throw new Error('Sign in succeeded but no session returned');
+  return data.session;
+}
+
+export async function signUpSupabase(
+  email: string,
+  password: string
+): Promise<{ hasSession: boolean }> {
+  const sb = getSupabaseClient();
+  if (!sb) throw new Error('Supabase is not configured');
+  const { data, error } = await sb.auth.signUp({ email, password });
+  if (error) throw error;
+  return { hasSession: Boolean(data.session) };
+}
+
+export async function signOutSupabase(): Promise<void> {
+  const sb = getSupabaseClient();
+  if (!sb) return;
+  await sb.auth.signOut();
+}
+
+export function onSupabaseAuthChange(callback: (session: Session | null) => void): () => void {
+  const sb = getSupabaseClient();
+  if (!sb) return () => {};
+  const { data } = sb.auth.onAuthStateChange((_event, session) => {
+    callback(session);
+  });
+  return () => {
+    data.subscription.unsubscribe();
+  };
 }
 
 function makeUuid(): string {

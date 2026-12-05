@@ -5,6 +5,7 @@ import {
   formatRelativeSyncTime,
   hashShopPin,
   isDeviceRecentlyActive,
+  MIGRATION_003_AUTH_RLS_SQL,
   parseMobilePairingHash,
   sortDevicesWithCurrentFirst,
   validateSupabaseCredentials,
@@ -103,5 +104,26 @@ describe('24/7 Cloud Sync & Desktop-to-Mobile Pairing', () => {
     expect(sorted[0].deviceId).toBe('mob-1');
     expect(sorted[0].isCurrentDevice).toBe(true);
     expect(sorted[1].deviceId).toBe('pc-1');
+  });
+
+  it('includes RLS policies for all tables and restricts RPCs to authenticated role', () => {
+    for (const tbl of [
+      'shop_settings',
+      'cash_accounts',
+      'items',
+      'parties',
+      'sales',
+      'sale_items',
+      'purchases',
+      'purchase_items',
+      'payments',
+      'tag_print_queue',
+      'sync_devices',
+    ]) {
+      expect(MIGRATION_003_AUTH_RLS_SQL).toContain(`'${tbl}'`);
+    }
+    expect(MIGRATION_003_AUTH_RLS_SQL).toContain('ENABLE ROW LEVEL SECURITY');
+    expect(MIGRATION_003_AUTH_RLS_SQL).toContain('TO authenticated');
+    expect(MIGRATION_003_AUTH_RLS_SQL).toContain('create_sale_tx(JSONB) TO authenticated');
   });
 });

@@ -14,6 +14,7 @@ import { MobileSyncPage } from './components/MobileSyncPage';
 import { WhatsAppConnectModal } from './components/WhatsAppConnectModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { ShopPinLockModal } from './components/ShopPinLockModal';
+import { CloudAuthScreen } from './components/CloudAuthScreen';
 import type {
   AppDataSnapshot,
   CloudSyncState,
@@ -33,9 +34,11 @@ import {
   deleteSale,
   flushOfflineQueue,
   getStorageMode,
+  getSupabaseAuthSession,
   importVyaparBundle,
   loadSnapshot,
   markTagsPrinted,
+  onSupabaseAuthChange,
   queueTags,
   recordPayment,
   removeTagQueueEntry,
@@ -76,6 +79,12 @@ export function App() {
   const [waModalOpen, setWaModalOpen] = React.useState(false);
   const [pairingNotice, setPairingNotice] = React.useState<string | null>(null);
   const [cloudConfigEpoch, setCloudConfigEpoch] = React.useState(0);
+  const [cloudAuthChecked, setCloudAuthChecked] = React.useState<boolean>(
+    () => getStorageMode() !== 'SUPABASE'
+  );
+  const [cloudAuthenticated, setCloudAuthenticated] = React.useState<boolean>(
+    () => getStorageMode() !== 'SUPABASE'
+  );
   const [pinLocked, setPinLocked] = React.useState<boolean>(() => !isShopPinUnlockedForSession());
   const isOnline = useOnlineStatus();
 
@@ -179,9 +188,40 @@ export function App() {
   }, []);
 
   React.useEffect(() => {
+    const mode = getStorageMode();
+    if (mode !== 'SUPABASE') {
+      setCloudAuthChecked(true);
+      setCloudAuthenticated(true);
+      return;
+    }
+
+    let cancelled = false;
+    setCloudAuthChecked(false);
+    void getSupabaseAuthSession().then((session) => {
+      if (cancelled) return;
+      setCloudAuthenticated(Boolean(session));
+      setCloudAuthChecked(true);
+    });
+
+    const unsub = onSupabaseAuthChange((session) => {
+      setCloudAuthenticated(Boolean(session));
+      setCloudAuthChecked(true);
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [cloudConfigEpoch]);
+
+  React.useEffect(() => {
+    const mode = getStorageMode();
+    if (mode === 'SUPABASE' && (!cloudAuthChecked || !cloudAuthenticated)) {
+      return;
+    }
     void refresh();
     void getWhatsAppStatus().then(setWaStatus);
-  }, [refresh, cloudConfigEpoch]);
+  }, [refresh, cloudConfigEpoch, cloudAuthChecked, cloudAuthenticated]);
 
   // Keep online status reflected in syncState and auto-flush queue on reconnect
   React.useEffect(() => {
@@ -206,11 +246,11 @@ export function App() {
   // 24/7 Live Supabase Realtime Subscription + Heartbeat + Mobile Focus Refresh
   React.useEffect(() => {
     const mode = getStorageMode();
-    if (mode !== 'SUPABASE') {
+    if (mode !== 'SUPABASE' || !cloudAuthChecked || !cloudAuthenticated) {
       setSyncState((prev) => ({
         ...prev,
-        mode: 'LOCAL',
-        channelStatus: 'LOCAL',
+        mode: mode === 'SUPABASE' ? 'SUPABASE' : 'LOCAL',
+        channelStatus: mode === 'SUPABASE' ? 'CONNECTING' : 'LOCAL',
       }));
       return;
     }
@@ -261,7 +301,7 @@ export function App() {
       clearInterval(pollInterval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [cloudConfigEpoch, refresh]);
+  }, [cloudConfigEpoch, refresh, cloudAuthChecked, cloudAuthenticated]);
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -273,6 +313,35 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  if (getStorageMode() === 'SUPABASE') {
+    if (!cloudAuthChecked) {
+      return (
+        <div className="h-screen flex items-center justify-center bg-[#f3f5f8] p-4">
+          <div className="bg-white rounded-lg border border-[#dde3ec] p-6 max-w-sm w-full text-center text-sm font-bold text-slate-900">
+            Checking Cloud Session...
+          </div>
+        </div>
+      );
+    }
+    if (!cloudAuthenticated) {
+      return (
+        <CloudAuthScreen
+          shopName={data?.settings.shopName || 'Kalasurbhi Textile'}
+          onAuthenticated={async () => {
+            setCloudAuthenticated(true);
+            setCloudConfigEpoch((e) => e + 1);
+            await refresh();
+          }}
+          onSwitchToLocal={async () => {
+            saveSupabaseConfig(null);
+            setCloudConfigEpoch((e) => e + 1);
+            await refresh();
+          }}
+        />
+      );
+    }
+  }
 
   const savedPinHash = getSavedShopPinHash();
   if (pinLocked && savedPinHash) {
