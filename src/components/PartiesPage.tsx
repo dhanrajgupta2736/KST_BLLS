@@ -213,21 +213,24 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
             {filtered.map((p) => {
               const active = selectedParty?.id === p.id;
               return (
-                <div
+                <button
                   key={p.id}
+                  type="button"
                   onClick={() => setSelectedParty(p)}
-                  className={`p-3 cursor-pointer flex items-center justify-between ${
-                    active ? 'bg-sky-50 border-l-4 border-sky-600' : 'hover:bg-slate-50'
+                  className={`w-full p-3 cursor-pointer flex items-center justify-between text-left transition-colors ${
+                    active ? 'bg-sky-50/90' : 'hover:bg-slate-50'
                   }`}
                 >
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">{p.name}</div>
-                    <div className="text-[11px] text-slate-500">
-                      {p.mobile || 'No mobile'} •{' '}
+                  <div className="min-w-0 pr-2">
+                    <div className={`text-xs font-bold truncate ${active ? 'text-sky-900' : 'text-slate-900'}`}>
+                      {p.name}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {p.mobile || 'No mobile'} ·{' '}
                       <span
                         className={
                           p.partyType === 'WHOLESALE' || p.partyType === 'BOTH'
-                            ? 'text-amber-700 font-bold'
+                            ? 'text-amber-700 font-semibold'
                             : 'text-slate-600'
                         }
                       >
@@ -235,7 +238,7 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
                       </span>
                     </div>
                   </div>
-                  <div className="text-right text-xs font-bold">
+                  <div className="text-right text-xs font-bold tabular-nums shrink-0">
                     {p.currentBalance > 0 ? (
                       <span className="text-emerald-700">+{formatInr(p.currentBalance)}</span>
                     ) : p.currentBalance < 0 ? (
@@ -244,7 +247,7 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
                       <span className="text-slate-400">₹0</span>
                     )}
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -260,20 +263,23 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
             <>
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-base font-bold text-slate-900">{selectedParty.name}</h2>
+                  <h2 className="text-base font-bold text-slate-900">{selectedParty.name}</h2>
+                  <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
                     <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      className={
                         selectedParty.partyType === 'WHOLESALE' || selectedParty.partyType === 'BOTH'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-slate-100 text-slate-700'
-                      }`}
+                          ? 'text-amber-700 font-bold'
+                          : 'text-slate-700 font-semibold'
+                      }
                     >
                       {selectedParty.partyType}
                     </span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Mobile: <b>{selectedParty.mobile || 'N/A'}</b> • {selectedParty.address || 'No address'}
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Mobile: <strong className="text-slate-700">{selectedParty.mobile || 'N/A'}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{selectedParty.address || 'No address'}</span>
                   </p>
                 </div>
 
@@ -333,21 +339,23 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
                 </div>
               </div>
 
-              <div className="flex gap-4 text-xs">
-                <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-                  <span className="text-slate-500">Net Ledger Balance: </span>
-                  {selectedParty.currentBalance > 0 ? (
-                    <b className="text-emerald-700">To Receive {formatInr(selectedParty.currentBalance)}</b>
-                  ) : selectedParty.currentBalance < 0 ? (
-                    <b className="text-rose-600">To Pay {formatInr(Math.abs(selectedParty.currentBalance))}</b>
-                  ) : (
-                    <b>Settled (₹0)</b>
-                  )}
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 text-xs tabular-nums">
+                <span className="text-slate-500 font-medium">Net Ledger Balance</span>
+                {selectedParty.currentBalance > 0 ? (
+                  <strong className="text-sm text-emerald-700">
+                    To Receive {formatInr(selectedParty.currentBalance)}
+                  </strong>
+                ) : selectedParty.currentBalance < 0 ? (
+                  <strong className="text-sm text-rose-600">
+                    To Pay {formatInr(Math.abs(selectedParty.currentBalance))}
+                  </strong>
+                ) : (
+                  <strong className="text-sm text-slate-800">Settled (₹0)</strong>
+                )}
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
+                <table className="w-full text-xs text-left tabular-nums min-w-[440px]">
                   <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                     <tr>
                       <th className="py-2 px-3">Date</th>

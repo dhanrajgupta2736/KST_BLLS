@@ -266,18 +266,101 @@ export const SalesPage: React.FC<SalesPageProps> = ({
         </select>
       </div>
 
-      {/* Summary Card (matching Screenshot 2) */}
-      <div className="bg-white rounded-lg border border-[#dde3ec] p-4 inline-block min-w-[280px] tabular-nums">
+      {/* Summary Card */}
+      <div className="bg-white rounded-lg border border-[#dde3ec] p-4 w-full sm:w-auto sm:inline-block sm:min-w-[300px] tabular-nums">
         <div className="text-xs font-medium text-slate-500">Total Sales Amount ({filtered.length} bills)</div>
-        <div className="text-2xl font-extrabold text-slate-900 mt-0.5">{formatInr(totalAmount)}</div>
-        <div className="text-xs text-slate-600 mt-1 flex gap-4">
+        <div className="text-2xl font-extrabold text-slate-900 mt-0.5 tracking-tight">{formatInr(totalAmount)}</div>
+        <div className="text-xs text-slate-600 mt-1 flex flex-wrap gap-4">
           <span>Received: <b className="text-emerald-700">{formatInr(totalReceived)}</b></span>
           <span>Balance: <b className="text-rose-600">{formatInr(totalBalance)}</b></span>
         </div>
       </div>
 
-      {/* Transactions Table */}
-      <div className="bg-white rounded-lg border border-[#dde3ec] overflow-hidden">
+      {/* Mobile Sale Invoice Cards */}
+      <div className="md:hidden bg-white rounded-lg border border-[#dde3ec] divide-y divide-slate-100 overflow-hidden">
+        {filtered.length === 0 ? (
+          <div className="py-10 px-4 text-center text-xs text-slate-400">
+            No sale invoices match the selected filters.
+          </div>
+        ) : (
+          filtered.map((sale) => {
+            const cust = getReceiptCustomerDisplay(sale);
+            const isExch = isSaleAnExchange(sale);
+            return (
+              <div key={sale.id} className="p-3.5 space-y-2.5 tabular-nums">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-mono text-xs font-bold text-slate-900">
+                        #{sale.invoiceNo}
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="text-xs font-semibold text-slate-800 truncate">
+                        {cust.primaryLabel}
+                      </span>
+                      {isExch && (
+                        <span className="text-[10px] font-bold text-amber-800">EXCHANGE</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {formatDateTimeShort(sale.saleDate)} · {formatPaymentModeLabel(sale)}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-extrabold text-slate-900">
+                      {formatInr(sale.netTotal)}
+                    </div>
+                    <div
+                      className={`text-[11px] font-bold ${
+                        sale.balanceDue <= 0 ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {sale.balanceDue <= 0 ? 'Paid' : `Due ${formatInr(sale.balanceDue)}`}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSale(sale);
+                      setModalTab('RECEIPT');
+                    }}
+                    className="min-h-[38px] rounded-md border border-slate-200 bg-slate-50 text-slate-700 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" /> View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void shareOnWhatsApp(sale)}
+                    className="min-h-[38px] rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" /> WA
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEditSale(sale)}
+                    className="min-h-[38px] rounded-md border border-sky-200 bg-sky-50 text-sky-700 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTargetSale(sale)}
+                    className="min-h-[38px] rounded-md border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Del
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Transactions Table */}
+      <div className="hidden md:block bg-white rounded-lg border border-[#dde3ec] overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left tabular-nums">
             <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
@@ -364,15 +447,11 @@ export const SalesPage: React.FC<SalesPageProps> = ({
                       <td className="py-2.5 px-3 text-right font-semibold text-rose-600">
                         {formatInr(sale.balanceDue)}
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-3 whitespace-nowrap">
                         {sale.balanceDue <= 0 ? (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">
-                            Paid
-                          </span>
+                          <span className="font-bold text-emerald-700">Paid</span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
-                            Due
-                          </span>
+                          <span className="font-bold text-amber-700">Due</span>
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-right">

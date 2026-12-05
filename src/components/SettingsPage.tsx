@@ -36,6 +36,7 @@ interface SettingsPageProps {
   storageMode: 'SUPABASE' | 'LOCAL';
   onSaveSettings: (settings: ShopSettings) => Promise<void>;
   onReloadAll: () => Promise<void>;
+  onOpenMobileSync?: () => void;
 }
 
 const PAGE_SIZE_OPTIONS: Array<{
@@ -54,6 +55,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   storageMode,
   onSaveSettings,
   onReloadAll,
+  onOpenMobileSync,
 }) => {
   const [form, setForm] = React.useState<ShopSettings>(data.settings);
   const [printers, setPrinters] = React.useState<PrinterDevice[]>([]);
@@ -590,12 +592,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <span className="text-[11px] text-slate-500">
             Leave both blank and click Save to stay in Local Mode.
           </span>
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
-          >
-            Save & Test Connection
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenMobileSync && (
+              <button
+                type="button"
+                onClick={onOpenMobileSync}
+                className="px-3.5 py-2 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-bold cursor-pointer"
+              >
+                Open Mobile QR Pairing &amp; 24/7 Sync →
+              </button>
+            )}
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+            >
+              Save & Test Connection
+            </button>
+          </div>
         </div>
       </form>
 

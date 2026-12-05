@@ -3,21 +3,25 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   ChevronRight,
+  Cloud,
   MessageCircle,
   Pencil,
   Printer,
+  Smartphone,
   Tag,
 } from 'lucide-react';
-import type { AppDataSnapshot, Sale } from '../types';
+import type { AppDataSnapshot, CloudSyncState, Sale } from '../types';
 import { computeStockValuation } from '../lib/calculations';
 import { formatDateShort, formatInr, toLocalDateInputValue } from '../lib/format';
 import { formatPaymentModeLabel, getReceiptCustomerDisplay } from '../lib/printLayouts';
+import { formatRelativeSyncTime } from '../lib/cloudSync';
 import type { WhatsAppState } from '../lib/whatsappClient';
 import type { NavSection } from './Layout';
 
 interface DashboardProps {
   data: AppDataSnapshot;
   waStatus: WhatsAppState;
+  syncState: CloudSyncState;
   onOpenWhatsAppModal: () => void;
   onNavigate: (tab: NavSection) => void;
   onEditSale: (sale: Sale) => void;
@@ -26,6 +30,7 @@ interface DashboardProps {
 export const Dashboard: React.FC<DashboardProps> = ({
   data,
   waStatus,
+  syncState,
   onOpenWhatsAppModal,
   onNavigate,
   onEditSale,
@@ -68,13 +73,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const maxVal = Math.max(6000, ...chartDays.map((c) => c.total));
   const yMax = Math.ceil(maxVal / 2000) * 2000;
 
-  // Compute SVG polyline coordinates inside 600x180 viewport
+  const periodSalesCount = data.sales.filter((s) => {
+    if (s.docType !== 'SALE') return false;
+    const key = toLocalDateInputValue(new Date(s.saleDate));
+    return chartDays.some((d) => d.key === key);
+  }).length;
+  const periodAvgBill = periodSalesCount > 0 ? Math.round(periodTotal / periodSalesCount) : 0;
+
+  // Compute SVG polyline coordinates inside 600x240 viewport for balanced desktop height
   const W = 600;
-  const H = 180;
+  const H = 240;
   const padL = 42;
   const padR = 14;
-  const padT = 14;
-  const padB = 26;
+  const padT = 16;
+  const padB = 28;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
@@ -153,26 +165,31 @@ export const Dashboard: React.FC<DashboardProps> = ({
       {/* Main 2-Column Workspace: Left Sales Graph + Right WhatsApp Connect & Tag Queue */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Smooth Area Chart */}
-        <div className="lg:col-span-2 bg-white rounded-lg border border-[#dde3ec] p-4 flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2 mb-2">
+        <div className="lg:col-span-2 bg-white rounded-lg border border-[#dde3ec] p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
             <div>
               <div className="text-xs font-medium text-slate-500">Total Sale</div>
-              <div className="text-2xl font-bold text-slate-900 mt-0.5 tabular-nums">
+              <div className="text-2xl font-extrabold text-slate-900 mt-0.5 tabular-nums tracking-tight">
                 {formatInr(periodTotal)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                {periodSalesCount} {periodSalesCount === 1 ? 'bill' : 'bills'}
+                {periodSalesCount > 0 ? ` · Avg ${formatInr(periodAvgBill)} / bill` : ` · Last ${chartDaysCount} days`}
               </div>
             </div>
             <select
               value={chartDaysCount}
               onChange={(e) => setChartDaysCount(Number(e.target.value) as 14 | 30)}
-              className="px-2.5 py-1 rounded border border-[#dde3ec] bg-slate-50 text-xs font-medium text-slate-700"
+              aria-label="Sales chart timeframe"
+              className="px-2.5 py-1.5 rounded-md border border-[#dde3ec] bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
             >
               <option value={14}>Last 14 Days</option>
               <option value={30}>Last 30 Days</option>
             </select>
           </div>
 
-          <div className="w-full overflow-hidden">
-            <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-48">
+          <div className="w-full overflow-hidden flex-1 flex items-end">
+            <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-48 sm:h-64">
               <defs>
                 <linearGradient id="kstSaleFill" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.22" />
@@ -263,17 +280,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 const connected = cloudReady || waStatus.status === 'CONNECTED';
                 return (
                   <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide ${
-                      connected
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                    className={`text-xs font-bold ${
+                      connected ? 'text-emerald-700' : 'text-rose-600'
                     }`}
                   >
                     {cloudReady
-                      ? 'CLOUD API'
+                      ? 'Cloud API'
                       : waStatus.status === 'CONNECTED'
-                        ? 'CONNECTED'
-                        : 'LOGGED OUT'}
+                        ? 'Connected'
+                        : 'Not Linked'}
                   </span>
                 );
               })()}
@@ -307,6 +322,50 @@ export const Dashboard: React.FC<DashboardProps> = ({
               waStatus.status === 'CONNECTED'
                 ? 'Manage WhatsApp'
                 : 'Connect WhatsApp'}
+            </button>
+          </div>
+
+          {/* 24/7 PC <-> Mobile Cloud Sync Card */}
+          <div className="bg-white rounded-lg border border-[#dde3ec] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {syncState.mode === 'SUPABASE' ? (
+                  <Cloud className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <Smartphone className="w-4 h-4 text-sky-600" />
+                )}
+                <span className="text-sm font-semibold text-slate-900">24/7 Mobile Sync</span>
+              </div>
+              <span
+                className={`text-xs font-bold ${
+                  syncState.mode === 'SUPABASE' ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {syncState.mode === 'SUPABASE'
+                  ? syncState.isOnline
+                    ? 'Cloud Live'
+                    : 'Offline Cache'
+                  : 'Local Only'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              {syncState.mode === 'SUPABASE'
+                ? `Supabase 24/7 active (${syncState.devices.length} linked ${
+                    syncState.devices.length === 1 ? 'device' : 'devices'
+                  } · ${formatRelativeSyncTime(syncState.lastSyncedAt)}). Works even when PC is shut down.`
+                : 'Connect Supabase Cloud once and scan the QR code on your phone for 24/7 live internet sync.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => onNavigate('mobile-sync')}
+              className={`w-full min-h-[38px] py-2 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                syncState.mode === 'SUPABASE'
+                  ? 'border border-[#dde3ec] hover:bg-slate-50 text-slate-800'
+                  : 'bg-[#141c2f] hover:bg-slate-800 text-white'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              {syncState.mode === 'SUPABASE' ? 'Manage Mobile Link & QR' : 'Link Mobile App (QR)'}
             </button>
           </div>
 
@@ -383,54 +442,66 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
           </div>
           {data.sales.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-400">
-              No sales yet. Open <b>KST POS</b> and scan <b>ALP260</b> to create your first bill.
+            <div className="py-8 px-4 text-center space-y-2.5">
+              <p className="text-xs text-slate-500">
+                No sales recorded yet. Open <strong className="text-slate-700">KST POS</strong> and scan{' '}
+                <span className="font-mono font-semibold text-slate-700">ALP260</span> to create your first bill.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('pos')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer transition-colors"
+              >
+                + Create First Sale Bill
+              </button>
             </div>
           ) : (
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-500 border-b border-[#dde3ec]">
-                <tr>
-                  <th className="py-2 px-3">Date</th>
-                  <th className="py-2 px-3">Bill #</th>
-                  <th className="py-2 px-3">Party</th>
-                  <th className="py-2 px-3">Mode</th>
-                  <th className="py-2 px-3 text-right">Amount</th>
-                  <th className="py-2 px-3 text-right">Edit</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                {data.sales.slice(0, 5).map((s) => {
-                  const cust = getReceiptCustomerDisplay(s);
-                  return (
-                    <tr key={s.id} className="hover:bg-slate-50">
-                      <td className="py-2 px-3 text-slate-600">{formatDateShort(s.saleDate)}</td>
-                      <td className="py-2 px-3 font-semibold text-slate-900">#{s.invoiceNo}</td>
-                      <td className="py-2 px-3">
-                        <span className="font-medium text-slate-800">{cust.primaryLabel}</span>
-                        {s.pricingMode === 'WHOLESALE' && (
-                          <span className="ml-1.5 text-[10px] font-bold text-amber-700">[WS]</span>
-                        )}
-                      </td>
-                      <td className="py-2 px-3 text-slate-600">{formatPaymentModeLabel(s)}</td>
-                      <td className="py-2 px-3 text-right font-bold text-slate-900">
-                        {formatInr(s.netTotal)}
-                      </td>
-                      <td className="py-2 px-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onEditSale(s)}
-                          title={`Edit Bill #${s.invoiceNo}`}
-                          aria-label={`Edit Bill #${s.invoiceNo}`}
-                          className="p-1 rounded bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left min-w-[460px]">
+                <thead className="bg-slate-50 text-slate-500 border-b border-[#dde3ec]">
+                  <tr>
+                    <th className="py-2 px-3">Date</th>
+                    <th className="py-2 px-3">Bill #</th>
+                    <th className="py-2 px-3">Party</th>
+                    <th className="py-2 px-3">Mode</th>
+                    <th className="py-2 px-3 text-right">Amount</th>
+                    <th className="py-2 px-3 text-right">Edit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 tabular-nums">
+                  {data.sales.slice(0, 5).map((s) => {
+                    const cust = getReceiptCustomerDisplay(s);
+                    return (
+                      <tr key={s.id} className="hover:bg-slate-50">
+                        <td className="py-2 px-3 text-slate-600">{formatDateShort(s.saleDate)}</td>
+                        <td className="py-2 px-3 font-semibold text-slate-900">#{s.invoiceNo}</td>
+                        <td className="py-2 px-3">
+                          <span className="font-medium text-slate-800">{cust.primaryLabel}</span>
+                          {s.pricingMode === 'WHOLESALE' && (
+                            <span className="ml-1.5 text-[10px] font-bold text-amber-700">[WS]</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-slate-600">{formatPaymentModeLabel(s)}</td>
+                        <td className="py-2 px-3 text-right font-bold text-slate-900">
+                          {formatInr(s.netTotal)}
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => onEditSale(s)}
+                            title={`Edit Bill #${s.invoiceNo}`}
+                            aria-label={`Edit Bill #${s.invoiceNo}`}
+                            className="p-1.5 rounded bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
 

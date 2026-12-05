@@ -262,8 +262,104 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
         </label>
       </div>
 
-      {/* Items Table */}
-      <div className="bg-white rounded-lg border border-[#dde3ec] overflow-hidden">
+      {/* Mobile Garment Cards (Thumb-Friendly, Zero Crushed Columns) */}
+      <div className="md:hidden bg-white rounded-lg border border-[#dde3ec] divide-y divide-slate-100 overflow-hidden">
+        {filtered.length === 0 ? (
+          <div className="py-12 px-4 text-center text-xs text-slate-400">
+            No matching garment items found.
+          </div>
+        ) : (
+          filtered.map((item) => {
+            const low = item.currentStock <= item.minStockAlert;
+            return (
+              <div key={item.id} className="p-3.5 space-y-2.5 tabular-nums">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 leading-snug">{item.name}</div>
+                    <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span className="font-mono font-semibold text-slate-700">{item.barcode}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-slate-700 whitespace-nowrap">
+                        Size {item.sizeRange}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className={`text-xs font-bold whitespace-nowrap shrink-0 ${
+                      low ? 'text-rose-600' : 'text-emerald-700'
+                    }`}
+                  >
+                    {item.currentStock} {item.unit}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Retail</div>
+                    <div className="font-bold text-slate-900">
+                      {formatInr(item.retailPrice)}
+                      {item.defaultDiscountValue > 0 && (
+                        <span className="ml-1 text-[10px] font-semibold text-emerald-700">
+                          -{item.defaultDiscountValue}
+                          {item.defaultDiscountType === 'PERCENT' ? '%' : '₹'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Wholesale</div>
+                    <div className="font-bold text-amber-800">
+                      {item.wholesalePrice > 0 ? formatInr(item.wholesalePrice) : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Purchase</div>
+                    <div className="font-semibold text-slate-700">
+                      {formatInr(item.purchasePrice)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTagModalItem(item);
+                      setTagQty(String(Math.max(2, Math.round(item.currentStock || 2))));
+                    }}
+                    className="min-h-[40px] px-2.5 rounded-md border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Tag className="w-3.5 h-3.5" /> Tags
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(item)}
+                    className="min-h-[40px] px-2.5 rounded-md border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirm(`Delete "${item.name}"?`)) {
+                        void onDeleteItem(item.id);
+                      }
+                    }}
+                    className="min-h-[40px] px-2.5 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Delete
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Items Table */}
+      <div className="hidden md:block bg-white rounded-lg border border-[#dde3ec] overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left tabular-nums">
             <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
@@ -290,44 +386,42 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                 filtered.map((item) => {
                   const low = item.currentStock <= item.minStockAlert;
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
+                    <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="py-2.5 px-3 font-mono font-bold text-slate-700 whitespace-nowrap">
                         {item.barcode}
                       </td>
                       <td className="py-2.5 px-3 font-bold text-slate-900">{item.name}</td>
                       <td className="py-2.5 px-3 text-slate-600">{item.category}</td>
-                      <td className="py-2.5 px-3">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
-                          {item.sizeRange}
-                        </span>
+                      <td className="py-2.5 px-3 font-semibold text-slate-700 whitespace-nowrap">
+                        {item.sizeRange}
                       </td>
-                      <td className="py-2.5 px-3 text-right">
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <span className="font-semibold text-slate-900">
                           {formatInr(item.retailPrice)}
                         </span>
                         {item.defaultDiscountValue > 0 && (
-                          <span className="block text-[10px] text-emerald-700">
+                          <span className="block text-[10px] font-semibold text-emerald-700">
                             -{item.defaultDiscountValue}
                             {item.defaultDiscountType === 'PERCENT' ? '%' : '₹'}
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-semibold text-amber-800">
+                      <td className="py-2.5 px-3 text-right font-semibold text-amber-800 whitespace-nowrap">
                         {item.wholesalePrice > 0 ? formatInr(item.wholesalePrice) : '—'}
                       </td>
-                      <td className="py-2.5 px-3 text-right text-slate-600">
+                      <td className="py-2.5 px-3 text-right text-slate-600 whitespace-nowrap">
                         {formatInr(item.purchasePrice)}
                       </td>
-                      <td className="py-2.5 px-3 text-right">
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <span
-                          className={`px-2 py-0.5 rounded-full font-bold ${
-                            low ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                          className={`font-bold ${
+                            low ? 'text-rose-600' : 'text-emerald-700'
                           }`}
                         >
                           {item.currentStock} {item.unit}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-right">
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
@@ -336,7 +430,8 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                               setTagQty(String(Math.max(2, Math.round(item.currentStock || 2))));
                             }}
                             title="Queue 4-inch Barcode Tags"
-                            className="p-1.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 cursor-pointer"
+                            aria-label={`Queue tags for ${item.name}`}
+                            className="p-1.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 cursor-pointer transition-colors"
                           >
                             <Tag className="w-3.5 h-3.5" />
                           </button>
@@ -344,7 +439,8 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                             type="button"
                             onClick={() => openEditModal(item)}
                             title="Edit Item"
-                            className="p-1.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 cursor-pointer"
+                            aria-label={`Edit ${item.name}`}
+                            className="p-1.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 cursor-pointer transition-colors"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
@@ -356,7 +452,8 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                               }
                             }}
                             title="Delete Item"
-                            className="p-1.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                            aria-label={`Delete ${item.name}`}
+                            className="p-1.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

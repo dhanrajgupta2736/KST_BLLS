@@ -276,3 +276,65 @@ export interface AppDataSnapshot {
   payments: PaymentRecord[];
   tagQueue: TagQueueEntry[];
 }
+
+export type DevicePlatform = 'PC' | 'MOBILE' | 'TABLET';
+
+export type SyncChannelStatus =
+  | 'LOCAL'
+  | 'CONNECTING'
+  | 'LIVE'
+  | 'POLLING'
+  | 'OFFLINE'
+  | 'ERROR';
+
+export interface SyncDeviceRecord {
+  deviceId: string;
+  deviceName: string;
+  platform: DevicePlatform;
+  appMode: 'ELECTRON' | 'PWA' | 'WEB';
+  lastSeenAt: string;
+  lastSyncAt: string;
+  isCurrentDevice?: boolean;
+}
+
+export type OfflineMutationType =
+  | 'CREATE_SALE'
+  | 'UPDATE_SALE'
+  | 'DELETE_SALE'
+  | 'UPSERT_ITEM'
+  | 'DELETE_ITEM'
+  | 'UPSERT_PARTY'
+  | 'CREATE_PURCHASE'
+  | 'RECORD_PAYMENT'
+  | 'SAVE_SETTINGS';
+
+export interface OfflineMutationEntry {
+  id: string;
+  type: OfflineMutationType;
+  label: string;
+  payload: unknown;
+  createdAt: string;
+  attempts: number;
+  lastError?: string;
+}
+
+export interface MobilePairingPayload {
+  v: 1;
+  url: string;
+  anonKey: string;
+  shopName: string;
+  pinHash?: string;
+}
+
+export interface CloudSyncState {
+  mode: 'SUPABASE' | 'LOCAL';
+  channelStatus: SyncChannelStatus;
+  isOnline: boolean;
+  lastSyncedAt: string | null;
+  pendingQueueCount: number;
+  isSyncing: boolean;
+  lastError: string | null;
+  migration002Ready: boolean;
+  devices: SyncDeviceRecord[];
+}
+

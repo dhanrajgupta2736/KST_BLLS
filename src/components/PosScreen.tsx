@@ -194,6 +194,12 @@ export const PosScreen: React.FC<PosScreenProps> = ({
   const scanRef = React.useRef<HTMLInputElement>(null);
   const customerRef = React.useRef<HTMLInputElement>(null);
 
+  React.useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      scanRef.current?.focus();
+    }
+  }, []);
+
   const activeTab = tabs.find((t) => t.tabId === activeTabId) ?? tabs[0];
   const summary = React.useMemo(() => computeBillSummary(activeTab), [activeTab]);
 
@@ -722,28 +728,27 @@ export const PosScreen: React.FC<PosScreenProps> = ({
   return (
     <div className="h-full flex flex-col bg-[#f3f5f8] select-none">
       {/* Top Bill Tabs Strip */}
-      <div className="bg-white border-b border-[#dde3ec] px-2.5 py-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
+      <div className="bg-white border-b border-[#dde3ec] px-2.5 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
         {tabs.map((tab) => {
           const isActive = tab.tabId === activeTab.tabId;
           return (
             <div
               key={tab.tabId}
               onClick={() => setActiveTabId(tab.tabId)}
-              className={`flex items-center gap-2 px-3 py-1 rounded text-xs font-semibold border cursor-pointer shrink-0 ${
+              className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded text-xs font-semibold border cursor-pointer shrink-0 whitespace-nowrap ${
                 isActive
                   ? 'bg-white border-[#93c5fd] text-slate-900 shadow-2xs'
                   : 'bg-[#f8fafc] border-[#e2e8f0] text-slate-500 hover:bg-slate-100'
               }`}
             >
-              <span>{tab.label}</span>
+              <span className="font-mono">{tab.label}</span>
               {tab.pricingMode === 'WHOLESALE' && (
-                <span className="px-1 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                  WS
-                </span>
+                <span className="text-[10px] font-bold text-amber-800">WS</span>
               )}
-              <span className="text-[10px] text-slate-400">Ctrl+W</span>
+              <span className="hidden sm:inline text-[10px] text-slate-400">Ctrl+W</span>
               <button
                 type="button"
+                aria-label={`Close bill ${tab.label}`}
                 onClick={(ev) => {
                   ev.stopPropagation();
                   closeBillTab(tab.tabId);
@@ -758,16 +763,16 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         <button
           type="button"
           onClick={openNewBillTab}
-          className="px-3 py-1 rounded border border-[#dde3ec] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer shrink-0"
+          className="px-2.5 sm:px-3 py-1 rounded border border-[#dde3ec] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <Plus className="w-3.5 h-3.5" /> New Bill [Ctrl+T]
+          <Plus className="w-3.5 h-3.5" /> New Bill <span className="hidden sm:inline">[Ctrl+T]</span>
         </button>
         <button
           type="button"
           onClick={() => setExchangeModalOpen(true)}
-          className="px-3 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-900 flex items-center gap-1.5 cursor-pointer shrink-0"
+          className="px-2.5 sm:px-3 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-900 flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <ArrowLeftRight className="w-3.5 h-3.5" /> Exchange Bill
+          <ArrowLeftRight className="w-3.5 h-3.5" /> Exchange
         </button>
 
         {toast && (
@@ -801,7 +806,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({
             <form onSubmit={handleScanSubmit} className="relative">
               <input
                 ref={scanRef}
-                autoFocus
                 type="text"
                 value={scanInput}
                 onFocus={() => setShowDropdown(true)}

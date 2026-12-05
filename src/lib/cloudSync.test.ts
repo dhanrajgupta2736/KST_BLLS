@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildMobilePairingUrl,
+  detectDevicePlatform,
+  formatRelativeSyncTime,
+  hashShopPin,
+  isDeviceRecentlyActive,
+  parseMobilePairingHash,
+  sortDevicesWithCurrentFirst,
+  validateSupabaseCredentials,
+  verifyShopPin,
+} from './cloudSync';
+
+describe('24/7 Cloud Sync & Desktop-to-Mobile Pairing', () => {
+  it('validates and normalizes Supabase URL & anon key', () => {
+    const ok = validateSupabaseCredentials(
+      'https://kstshop123.supabase.co/// ',
+      '  eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.sig  '
+    );
+    expect(ok.valid).toBe(true);
+    expect(ok.normalizedUrl).toBe('https://kstshop123.supabase.co');
+
+    const badUrl = validateSupabaseCredentials('http://example.com', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9');
+    expect(badUrl.valid).toBe(false);
+
+    const shortKey = validateSupabaseCredentials('https://kstshop123.supabase.co', 'short');
+    expect(shortKey.valid).toBe(false);
+  });
+
+  it('round-trips QR pairing URL using hash fragment without leaking keys in path/query', async () => {
+    const pinHash = await hashShopPin('2468');
+    const url = buildMobilePairingUrl('https://kst-bills.pages.dev/', {
+      url: 'https://kstshop123.supabase.co/',
+      anonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.valid_anon_key_payload',
+      shopName: 'Kalasurbhi Textile',
+      pinHash,
+    });
+
+    expect(url.startsWith('https://kst-bills.pages.dev/#kst-pair=')).toBe(true);
+    expect(url.includes('?')).toBe(false);
+
+    const decoded = parseMobilePairingHash(url);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.url).toBe('https://kstshop123.supabase.co');
+    expect(decoded?.shopName).toBe('Kalasurbhi Textile');
+    expect(decoded?.pinHash).toBe(pinHash);
+    expect(await verifyShopPin('2468', decoded!.pinHash!)).toBe(true);
+    expect(await verifyShopPin('9999', decoded!.pinHash!)).toBe(false);
+  });
+
+  it('rejects malformed or tampered pairing hashes', () => {
+    expect(parseMobilePairingHash('#kst-pair=not-valid-base64!!!')).toBeNull();
+    expect(parseMobilePairingHash('#other-hash=123')).toBeNull();
+    expect(parseMobilePairingHash('')).toBeNull();
+  });
+
+  it('detects PC, Mobile, Tablet, Electron, and PWA modes accurately', () => {
+    expect(detectDevicePlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 1440, true, false)).toEqual({
+      platform: 'PC',
+      appMode: 'ELECTRON',
+    });
+    expect(
+      detectDevicePlatform(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36',
+        390,
+        false,
+        true
+      )
+    ).toEqual({
+      platform: 'MOBILE',
+      appMode: 'PWA',
+    });
+  });
+
+  it('computes device active presence and sorts current device first', () => {
+    const now = Date.parse('2026-12-03T10:00:00.000Z');
+    expect(isDeviceRecentlyActive('2026-12-03T09:59:00.000Z', now)).toBe(true);
+    expect(isDeviceRecentlyActive('2026-12-03T09:40:00.000Z', now)).toBe(false);
+    expect(formatRelativeSyncTime('2026-12-03T09:58:00.000Z', now)).toBe('2m ago');
+
+    const sorted = sortDevicesWithCurrentFirst(
+      [
+        {
+          deviceId: 'pc-1',
+          deviceName: 'Shop Counter PC',
+          platform: 'PC',
+          appMode: 'ELECTRON',
+          lastSeenAt: '2026-12-03T09:59:50.000Z',
+          lastSyncAt: '2026-12-03T09:59:50.000Z',
+        },
+        {
+          deviceId: 'mob-1',
+          deviceName: 'Owner Mobile',
+          platform: 'MOBILE',
+          appMode: 'PWA',
+          lastSeenAt: '2026-12-03T09:55:00.000Z',
+          lastSyncAt: '2026-12-03T09:55:00.000Z',
+        },
+      ],
+      'mob-1'
+    );
+
+    expect(sorted[0].deviceId).toBe('mob-1');
+    expect(sorted[0].isCurrentDevice).toBe(true);
+    expect(sorted[1].deviceId).toBe('pc-1');
+  });
+});

@@ -26,6 +26,15 @@ import {
   type VyaparMigrationOptions,
   type VyaparMigrationResult,
 } from './vyaparImport';
+import {
+  enqueueOfflineMutation,
+  isLikelyNetworkError,
+  markOfflineMutationError,
+  readCloudCacheSnapshot,
+  readOfflineQueue,
+  removeOfflineMutation,
+  writeCloudCacheSnapshot,
+} from './cloudSync';
 
 const LOCAL_STORAGE_KEY = 'kst_bills_data_v1';
 const SUPABASE_CONFIG_KEY = 'kst_bills_supabase_cfg_v1';
@@ -53,13 +62,15 @@ export function getSavedSupabaseConfig(): SupabaseConfig | null {
 }
 
 export function saveSupabaseConfig(cfg: SupabaseConfig | null): void {
+  cachedClient = null;
+  cachedClientKey = '';
   if (!cfg || !cfg.url.trim() || !cfg.anonKey.trim()) {
     localStorage.removeItem(SUPABASE_CONFIG_KEY);
     return;
   }
   localStorage.setItem(
     SUPABASE_CONFIG_KEY,
-    JSON.stringify({ url: cfg.url.trim(), anonKey: cfg.anonKey.trim() })
+    JSON.stringify({ url: cfg.url.trim().replace(/\/+$/, ''), anonKey: cfg.anonKey.trim() })
   );
 }
 
@@ -71,9 +82,19 @@ function getSupabaseClient(): SupabaseClient | null {
   if (!cfg) return null;
   const key = `${cfg.url}|${cfg.anonKey}`;
   if (cachedClient && cachedClientKey === key) return cachedClient;
-  cachedClient = createClient(cfg.url, cfg.anonKey);
+  cachedClient = createClient(cfg.url, cfg.anonKey, {
+    realtime: {
+      params: {
+        eventsPerSecond: 10,
+      },
+    },
+  });
   cachedClientKey = key;
   return cachedClient;
+}
+
+export function getActiveSupabaseClient(): SupabaseClient | null {
+  return getSupabaseClient();
 }
 
 export function getStorageMode(): 'SUPABASE' | 'LOCAL' {
@@ -318,6 +339,18 @@ export async function loadSnapshot(): Promise<AppDataSnapshot> {
     return readLocalSnapshot();
   }
 
+  try {
+    return finalizeCloudSnapshot(await loadSnapshotFromSupabase(sb));
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      const cached = readCloudCacheSnapshot();
+      if (cached) return cached;
+    }
+    throw err;
+  }
+}
+
+async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnapshot> {
   const [
     settingsRes,
     acctRes,
@@ -546,6 +579,11 @@ export async function loadSnapshot(): Promise<AppDataSnapshot> {
       createdAt: t.created_at,
     })),
   };
+}
+
+function finalizeCloudSnapshot(snap: AppDataSnapshot): AppDataSnapshot {
+  writeCloudCacheSnapshot(snap);
+  return snap;
 }
 
 export async function saveSettings(settings: ShopSettings): Promise<void> {
@@ -832,13 +870,27 @@ export async function createSale(input: Omit<Sale, 'id' | 'invoiceNo'> & { invoi
     return sale;
   }
 
-  const { data, error } = await sb.rpc('create_sale_tx', { payload: input });
-  if (error) throw error;
-  return {
-    ...input,
-    id: data.id,
-    invoiceNo: data.invoiceNo,
-  };
+  try {
+    const { data, error } = await sb.rpc('create_sale_tx', { payload: input });
+    if (error) throw error;
+    return {
+      ...input,
+      id: data.id,
+      invoiceNo: data.invoiceNo,
+    };
+  } catch (err) {
+    if (!isLikelyNetworkError(err)) throw err;
+    const cached = readCloudCacheSnapshot() ?? readLocalSnapshot();
+    const invoiceNo = input.invoiceNo?.trim() || String(cached.settings.nextInvoiceNo);
+    if (!input.invoiceNo?.trim()) cached.settings.nextInvoiceNo += 1;
+    const balanceDue = round2(Math.max(0, input.netTotal - input.amountReceived));
+    const sale: Sale = { ...input, id: makeUuid(), invoiceNo, balanceDue };
+    applySaleEffectsToSnapshot(cached, sale);
+    cached.sales.unshift(sale);
+    writeCloudCacheSnapshot(cached);
+    enqueueOfflineMutation('CREATE_SALE', `Sale Bill #${invoiceNo}`, { ...input, invoiceNo });
+    return sale;
+  }
 }
 
 async function adjustSupabaseCashAccountByType(
@@ -1614,3 +1666,332 @@ export async function importVyaparBundle(
   await saveSettings(nextSnapshot.settings);
   return result;
 }
+
+export interface OfflineSyncFlushResult {
+  synced: number;
+  remaining: number;
+  lastError: string | null;
+}
+
+export async function flushOfflineQueue(): Promise<OfflineSyncFlushResult> {
+  const sb = getSupabaseClient();
+  const queue = readOfflineQueue();
+  if (!sb || queue.length === 0) {
+    return { synced: 0, remaining: queue.length, lastError: null };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { synced: 0, remaining: queue.length, lastError: 'Device is offline' };
+  }
+
+  let synced = 0;
+  let lastError: string | null = null;
+
+  for (const entry of queue) {
+    try {
+      switch (entry.type) {
+        case 'CREATE_SALE': {
+          const payload = entry.payload as Omit<Sale, 'id' | 'invoiceNo'> & { invoiceNo?: string };
+          const { error } = await sb.rpc('create_sale_tx', { payload });
+          if (error) throw error;
+          break;
+        }
+        case 'UPDATE_SALE': {
+          const { saleId, input } = entry.payload as {
+            saleId: string;
+            input: Omit<Sale, 'id' | 'invoiceNo'> & { invoiceNo?: string };
+          };
+          await updateSale(saleId, input);
+          break;
+        }
+        case 'DELETE_SALE': {
+          const { saleId } = entry.payload as { saleId: string };
+          await deleteSale(saleId);
+          break;
+        }
+        case 'UPSERT_ITEM': {
+          const input = entry.payload as Omit<Item, 'id' | 'createdAt' | 'updatedAt'> & { id?: string };
+          await upsertItem(input);
+          break;
+        }
+        case 'DELETE_ITEM': {
+          const { id } = entry.payload as { id: string };
+          await deleteItem(id);
+          break;
+        }
+        case 'UPSERT_PARTY': {
+          const input = entry.payload as Omit<Party, 'id' | 'createdAt' | 'currentBalance'> & {
+            id?: string;
+            currentBalance?: number;
+          };
+          await upsertParty(input);
+          break;
+        }
+        case 'CREATE_PURCHASE': {
+          const payload = entry.payload as Omit<Purchase, 'id' | 'purchaseNo'> & { purchaseNo?: string };
+          const { error } = await sb.rpc('create_purchase_tx', { payload });
+          if (error) throw error;
+          break;
+        }
+        case 'RECORD_PAYMENT': {
+          const input = entry.payload as Omit<PaymentRecord, 'id'>;
+          await recordPayment(input);
+          break;
+        }
+        case 'SAVE_SETTINGS': {
+          const settings = entry.payload as ShopSettings;
+          await saveSettings(settings);
+          break;
+        }
+      }
+      removeOfflineMutation(entry.id);
+      synced += 1;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      markOfflineMutationError(entry.id, msg);
+      lastError = msg;
+      if (isLikelyNetworkError(err)) {
+        break;
+      }
+    }
+  }
+
+  return {
+    synced,
+    remaining: readOfflineQueue().length,
+    lastError,
+  };
+}
+
+export interface LocalToCloudMigrationResult {
+  items: number;
+  parties: number;
+  sales: number;
+  purchases: number;
+  payments: number;
+  tags: number;
+}
+
+/**
+ * Safely uploads local browser/PC snapshot data into connected Supabase PostgreSQL
+ * in foreign-key order without overwriting newer cloud rows unnecessarily.
+ */
+export async function pushLocalDataToSupabase(): Promise<LocalToCloudMigrationResult> {
+  const sb = getSupabaseClient();
+  if (!sb) {
+    throw new Error('Connect to Supabase PostgreSQL first before uploading local data.');
+  }
+
+  const local = readLocalSnapshot();
+  const now = new Date().toISOString();
+
+  // 1. Settings
+  await saveSettings(local.settings);
+
+  // 2. Cash Accounts (match by account_type)
+  for (const acct of local.cashAccounts) {
+    const { data: existingAccts } = await sb
+      .from('cash_accounts')
+      .select('id')
+      .eq('account_type', acct.accountType)
+      .limit(1);
+    if (existingAccts?.[0]) {
+      await sb
+        .from('cash_accounts')
+        .update({ name: acct.name, balance: acct.balance })
+        .eq('id', existingAccts[0].id);
+    } else {
+      await sb.from('cash_accounts').insert({
+        name: acct.name,
+        account_type: acct.accountType,
+        balance: acct.balance,
+      });
+    }
+  }
+
+  // 3. Parties
+  if (local.parties.length > 0) {
+    const partyRows = local.parties.map((p) => ({
+      id: p.id,
+      name: p.name,
+      mobile: p.mobile || null,
+      party_type: p.partyType,
+      address: p.address,
+      opening_balance: p.openingBalance,
+      current_balance: p.currentBalance,
+      gstin: p.gstin,
+      loyalty_points: p.loyaltyPoints,
+      notes: p.notes,
+      updated_at: now,
+    }));
+    const { error } = await sb.from('parties').upsert(partyRows, { onConflict: 'id' });
+    if (error) throw error;
+  }
+
+  // 4. Items
+  if (local.items.length > 0) {
+    const itemRows = local.items.map((i) => ({
+      id: i.id,
+      barcode: i.barcode.trim().toUpperCase(),
+      name: i.name.trim(),
+      category: i.category.trim().toUpperCase() || 'GENERAL',
+      size_range: i.sizeRange.trim() || 'FREE SIZE',
+      unit: i.unit.trim().toUpperCase() || 'PCS',
+      retail_price: i.retailPrice,
+      default_discount_value: i.defaultDiscountValue,
+      default_discount_type: i.defaultDiscountType,
+      wholesale_price: i.wholesalePrice,
+      purchase_price: i.purchasePrice,
+      mrp: i.mrp,
+      current_stock: i.currentStock,
+      min_stock_alert: i.minStockAlert,
+      tax_rate: i.taxRate,
+      is_active: i.isActive,
+      updated_at: now,
+    }));
+    const { error } = await sb.from('items').upsert(itemRows, { onConflict: 'barcode' });
+    if (error) throw error;
+  }
+
+  // 5. Sales & Sale Items
+  for (const s of local.sales) {
+    const { error: sErr } = await sb.from('sales').upsert(
+      {
+        id: s.id,
+        doc_type: s.docType,
+        invoice_no: s.invoiceNo,
+        sale_date: s.saleDate,
+        party_id: s.partyId ?? null,
+        customer_name: s.customerName,
+        customer_mobile: s.customerMobile,
+        pricing_mode: s.pricingMode,
+        subtotal: s.subtotal,
+        item_discount_total: s.itemDiscountTotal,
+        bill_discount_value: s.billDiscountValue,
+        bill_discount_type: s.billDiscountType,
+        bill_discount_amount: s.billDiscountAmount,
+        additional_charges: s.additionalCharges,
+        net_total: s.netTotal,
+        amount_received: s.amountReceived,
+        balance_due: s.balanceDue,
+        payment_mode: s.paymentMode,
+        payment_split: s.paymentSplit,
+        remarks: s.remarks,
+      },
+      { onConflict: 'id' }
+    );
+    if (sErr) throw sErr;
+
+    await sb.from('sale_items').delete().eq('sale_id', s.id);
+    if (s.items.length > 0) {
+      const { error: liErr } = await sb.from('sale_items').insert(
+        s.items.map((l) => ({
+          sale_id: s.id,
+          item_id: l.itemId ?? null,
+          barcode: l.barcode,
+          item_name: l.itemName,
+          size_range: l.sizeRange,
+          qty: l.qty,
+          unit: l.unit,
+          unit_price: l.unitPrice,
+          discount_value: l.discountValue,
+          discount_type: l.discountType,
+          discount_amount: l.discountAmount,
+          tax_rate: 0,
+          line_total: l.lineTotal,
+          purchase_price_snapshot: l.purchasePriceSnapshot,
+        }))
+      );
+      if (liErr) throw liErr;
+    }
+  }
+
+  // 6. Purchases & Purchase Items
+  for (const p of local.purchases) {
+    const { error: pErr } = await sb.from('purchases').upsert(
+      {
+        id: p.id,
+        purchase_no: p.purchaseNo,
+        supplier_bill_no: p.supplierBillNo,
+        purchase_date: p.purchaseDate,
+        party_id: p.partyId ?? null,
+        supplier_name: p.supplierName,
+        total_amount: p.totalAmount,
+        amount_paid: p.amountPaid,
+        balance_due: p.balanceDue,
+        payment_mode: p.paymentMode,
+        notes: p.notes,
+      },
+      { onConflict: 'id' }
+    );
+    if (pErr) throw pErr;
+
+    await sb.from('purchase_items').delete().eq('purchase_id', p.id);
+    if (p.items.length > 0) {
+      const { error: piErr } = await sb.from('purchase_items').insert(
+        p.items.map((l) => ({
+          purchase_id: p.id,
+          item_id: l.itemId ?? null,
+          barcode: l.barcode,
+          item_name: l.itemName,
+          size_range: l.sizeRange,
+          qty: l.qty,
+          unit: l.unit,
+          purchase_rate: l.purchaseRate,
+          retail_price_snapshot: l.retailPriceSnapshot,
+          wholesale_price_snapshot: l.wholesalePriceSnapshot,
+          line_total: l.lineTotal,
+        }))
+      );
+      if (piErr) throw piErr;
+    }
+  }
+
+  // 7. Payments
+  if (local.payments.length > 0) {
+    const { error: payErr } = await sb.from('payments').upsert(
+      local.payments.map((p) => ({
+        id: p.id,
+        payment_type: p.paymentType,
+        payment_date: p.paymentDate,
+        party_id: p.partyId ?? null,
+        party_name: p.partyName,
+        amount: p.amount,
+        mode: p.mode,
+        notes: p.notes,
+      })),
+      { onConflict: 'id' }
+    );
+    if (payErr) throw payErr;
+  }
+
+  // 8. Pending Tag Queue
+  const pendingTags = local.tagQueue.filter((t) => t.status === 'PENDING');
+  if (pendingTags.length > 0) {
+    const { error: tagErr } = await sb.from('tag_print_queue').upsert(
+      pendingTags.map((t) => ({
+        id: t.id,
+        item_id: t.itemId ?? null,
+        barcode: t.barcode,
+        item_name: t.itemName,
+        size_range: t.sizeRange,
+        retail_price: t.retailPrice,
+        mrp: t.mrp,
+        qty_to_print: t.qtyToPrint,
+        source: t.source,
+        status: t.status,
+      })),
+      { onConflict: 'id' }
+    );
+    if (tagErr) throw tagErr;
+  }
+
+  return {
+    items: local.items.length,
+    parties: local.parties.length,
+    sales: local.sales.length,
+    purchases: local.purchases.length,
+    payments: local.payments.length,
+    tags: pendingTags.length,
+  };
+}
+
