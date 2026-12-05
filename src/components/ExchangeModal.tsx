@@ -29,13 +29,14 @@ import {
 } from '../lib/exchange';
 import { formatDateTimeShort, formatInr } from '../lib/format';
 import { printReceipt } from '../lib/printerBridge';
+import { formatBillWhatsAppMessage, sendWhatsAppSmart } from '../lib/whatsappClient';
 
 interface ExchangeModalProps {
   data: AppDataSnapshot;
   initialSale?: Sale | null;
   onClose: () => void;
   onSaveExchange: (saleInput: Omit<Sale, 'id' | 'invoiceNo'>) => Promise<Sale>;
-  onComplete?: (saved: Sale, printed: boolean) => void;
+  onComplete?: (saved: Sale, printed: boolean, waNote?: string) => void;
 }
 
 export const ExchangeModal: React.FC<ExchangeModalProps> = ({
@@ -218,24 +219,46 @@ export const ExchangeModal: React.FC<ExchangeModalProps> = ({
       });
       const saved = await onSaveExchange(payload);
       let printed = false;
+      const party = saved.partyId
+        ? data.parties.find((p) => p.id === saved.partyId)
+        : undefined;
+      const itemMrpByBarcode: Record<string, number> = {};
+      for (const it of data.items) {
+        itemMrpByBarcode[it.barcode.toUpperCase()] = it.mrp;
+      }
+      const receiptCtx = {
+        customerAddress: party?.address,
+        partyCurrentBalance: party
+          ? round2(party.currentBalance + saved.balanceDue)
+          : saved.balanceDue,
+        itemMrpByBarcode,
+      };
+
       if (andPrint) {
-        const party = saved.partyId
-          ? data.parties.find((p) => p.id === saved.partyId)
-          : undefined;
-        const itemMrpByBarcode: Record<string, number> = {};
-        for (const it of data.items) {
-          itemMrpByBarcode[it.barcode.toUpperCase()] = it.mrp;
-        }
-        const res = await printReceipt(saved, data.settings, true, {
-          customerAddress: party?.address,
-          partyCurrentBalance: party
-            ? round2(party.currentBalance + saved.balanceDue)
-            : saved.balanceDue,
-          itemMrpByBarcode,
-        });
+        const res = await printReceipt(saved, data.settings, true, receiptCtx);
         printed = res.success;
       }
-      onComplete?.(saved, printed);
+
+      let waNote: string | undefined;
+      if (saved.customerMobile.replace(/\D/g, '').length >= 10) {
+        const waMsg = formatBillWhatsAppMessage(saved, data.settings);
+        const waRes = await sendWhatsAppSmart(
+          saved.customerMobile,
+          waMsg,
+          data.settings,
+          saved,
+          receiptCtx
+        );
+        waNote = waRes.ok
+          ? waRes.method === 'CLOUD_API'
+            ? 'WA Cloud Sent'
+            : waRes.method === 'DIRECT'
+              ? 'WA Sent'
+              : 'WA Opened'
+          : `WA Failed: ${waRes.error || 'Error'}`;
+      }
+
+      onComplete?.(saved, printed, waNote);
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save exchange bill');

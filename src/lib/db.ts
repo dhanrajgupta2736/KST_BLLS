@@ -200,7 +200,7 @@ export function createDefaultSnapshot(): AppDataSnapshot {
         showCurrentBalance: true,
         waGroupInviteUrl: 'https://rb.gy/qgbnhk',
       },
-      whatsappAutoSend: false,
+      whatsappAutoSend: true,
       waProvider: 'QR_PACED',
       waCloudPhoneNumberId: '',
       waCloudAccessToken: '',
@@ -394,35 +394,58 @@ export async function loadSnapshot(): Promise<AppDataSnapshot> {
   }
 }
 
+async function fetchAllRows<T>(
+  fetchPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>
+): Promise<T[]> {
+  const pageSize = 1000;
+  const all: T[] = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await fetchPage(from, from + pageSize - 1);
+    if (error) throw error;
+    const rows = data ?? [];
+    all.push(...rows);
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+  return all;
+}
+
 async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnapshot> {
   const [
     settingsRes,
     acctRes,
     itemsRes,
     partiesRes,
-    salesRes,
-    saleItemsRes,
-    purchasesRes,
-    purchaseItemsRes,
-    paymentsRes,
+    salesData,
+    saleItemsData,
+    purchasesData,
+    purchaseItemsData,
+    paymentsData,
     tagRes,
   ] = await Promise.all([
     sb.from('shop_settings').select('*').eq('id', 1).single(),
     sb.from('cash_accounts').select('*').order('name'),
     sb.from('items').select('*').order('name'),
     sb.from('parties').select('*').order('name'),
-    sb.from('sales').select('*').order('sale_date', { ascending: false }).limit(500),
-    sb.from('sale_items').select('*'),
-    sb.from('purchases').select('*').order('purchase_date', { ascending: false }).limit(500),
-    sb.from('purchase_items').select('*'),
-    sb.from('payments').select('*').order('payment_date', { ascending: false }).limit(500),
+    fetchAllRows((from, to) =>
+      sb.from('sales').select('*').order('sale_date', { ascending: false }).range(from, to)
+    ),
+    fetchAllRows((from, to) => sb.from('sale_items').select('*').range(from, to)),
+    fetchAllRows((from, to) =>
+      sb.from('purchases').select('*').order('purchase_date', { ascending: false }).range(from, to)
+    ),
+    fetchAllRows((from, to) => sb.from('purchase_items').select('*').range(from, to)),
+    fetchAllRows((from, to) =>
+      sb.from('payments').select('*').order('payment_date', { ascending: false }).range(from, to)
+    ),
     sb.from('tag_print_queue').select('*').order('created_at', { ascending: false }),
   ]);
 
   if (settingsRes.error) throw settingsRes.error;
 
   const saleItemsBySale = new Map<string, SaleLineInput[]>();
-  for (const row of saleItemsRes.data ?? []) {
+  for (const row of saleItemsData) {
     const list = saleItemsBySale.get(row.sale_id) ?? [];
     const qtyNum = Number(row.qty);
     list.push({
@@ -444,7 +467,7 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
   }
 
   const purchaseItemsByPurchase = new Map<string, PurchaseLineInput[]>();
-  for (const row of purchaseItemsRes.data ?? []) {
+  for (const row of purchaseItemsData) {
     const list = purchaseItemsByPurchase.get(row.purchase_id) ?? [];
     list.push({
       itemId: row.item_id ?? undefined,
@@ -531,7 +554,7 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
       notes: p.notes ?? '',
       createdAt: p.created_at,
     })),
-    sales: (salesRes.data ?? []).map((row) => {
+    sales: salesData.map((row) => {
       const items = saleItemsBySale.get(row.id) ?? [];
       const refNo = getExchangeRefInvoiceNo({ remarks: row.remarks ?? '' });
       const isEx = Boolean(refNo) || items.some((l) => l.isReturnLine || l.qty < 0);
@@ -581,7 +604,7 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
           : {}),
       };
     }),
-    purchases: (purchasesRes.data ?? []).map((row) => ({
+    purchases: purchasesData.map((row) => ({
       id: row.id,
       purchaseNo: row.purchase_no,
       supplierBillNo: row.supplier_bill_no ?? '',
@@ -595,7 +618,7 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
       notes: row.notes ?? '',
       items: purchaseItemsByPurchase.get(row.id) ?? [],
     })),
-    payments: (paymentsRes.data ?? []).map((row) => ({
+    payments: paymentsData.map((row) => ({
       id: row.id,
       paymentType: row.payment_type,
       paymentDate: row.payment_date,
@@ -1495,13 +1518,31 @@ export function exportLocalSnapshotJson(): string {
   return JSON.stringify(readLocalSnapshot(), null, 2);
 }
 
+export function exportActiveSnapshotJson(snapshot: AppDataSnapshot): string {
+  return JSON.stringify(snapshot, null, 2);
+}
+
 export function importLocalSnapshotJson(rawJson: string): AppDataSnapshot {
   const parsed = JSON.parse(rawJson) as AppDataSnapshot;
   if (!parsed || !parsed.settings || !Array.isArray(parsed.items)) {
     throw new Error('Invalid KST_BILLS backup JSON file');
   }
-  writeLocalSnapshot(parsed);
-  return parsed;
+  const defaults = createDefaultSnapshot();
+  const normalized: AppDataSnapshot = {
+    ...defaults,
+    ...parsed,
+    settings: { ...defaults.settings, ...parsed.settings },
+  };
+  writeLocalSnapshot(normalized);
+  return normalized;
+}
+
+export async function restoreBackupSnapshot(rawJson: string): Promise<AppDataSnapshot> {
+  const restored = importLocalSnapshotJson(rawJson);
+  if (getSupabaseClient()) {
+    await pushLocalDataToSupabase(restored);
+  }
+  return restored;
 }
 
 export function resetLocalDemoData(): AppDataSnapshot {
@@ -1819,13 +1860,15 @@ export interface LocalToCloudMigrationResult {
  * Safely uploads local browser/PC snapshot data into connected Supabase PostgreSQL
  * in foreign-key order without overwriting newer cloud rows unnecessarily.
  */
-export async function pushLocalDataToSupabase(): Promise<LocalToCloudMigrationResult> {
+export async function pushLocalDataToSupabase(
+  sourceSnapshot?: AppDataSnapshot
+): Promise<LocalToCloudMigrationResult> {
   const sb = getSupabaseClient();
   if (!sb) {
     throw new Error('Connect to Supabase PostgreSQL first before uploading local data.');
   }
 
-  const local = readLocalSnapshot();
+  const local = sourceSnapshot ?? readLocalSnapshot();
   const now = new Date().toISOString();
 
   // 1. Settings

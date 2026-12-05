@@ -148,7 +148,14 @@ Keep the interface strictly utilitarian, sharp, and desktop-ERP authentic (inspi
 
 1. **Phase 1.5 — Custom Returns / Exchanges:** Implement the shop owner's custom garment return/exchange rules once specified (using `doc_type = 'RETURN'` in `sales` or a dedicated return flow).
 2. **Connect Supabase Cloud PostgreSQL:**
-   - Run `supabase/migrations/001_init.sql` inside a free Supabase project.
-   - Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in Settings (or `.env.local`) and import local data / Vyapar Excel sheets.
-3. **Deploy Mobile PWA:** Deploy `npm run build` (`dist/`) to Vercel or Cloudflare Pages so the owner can access live inventory, sales, parties, and billing from anywhere over mobile internet.
-4. **Optional Enhancements:** Add Vyapar Party Excel importer (currently Item Excel import is built), multi-row 3" receipt TSPL-EZ raw mode (if ever needed instead of Windows driver HTML), and automated Supabase Auth login gate for public deployment.
+   - Run `supabase/migrations/001_init.sql`, `002_realtime_mobile_sync.sql`, and `003_auth_rls_security.sql` in order inside Supabase SQL Editor.
+   - Enter Project URL + Anon Key in **Mobile Sync**, sign in via `CloudAuthScreen`, and push local/Vyapar data to Cloud.
+3. **Deploy Mobile PWA:** Deploy `npm run build` (`dist/`) to Vercel or Cloudflare Pages so the owner can install the PWA and stay synced 24/7 over mobile internet.
+
+---
+
+## 8. Zero Data Loss & Mandatory Rules for Future Changes
+
+- **Additive Migrations Only:** Never `DROP TABLE`, `TRUNCATE`, or recreate existing tables when adding new features (GST, Loyalty Points, Estimates, Multi-Godown). Always add `supabase/migrations/004_*.sql` using `ADD COLUMN IF NOT EXISTS` (with safe `DEFAULT` values) and `CREATE TABLE IF NOT EXISTS`.
+- **Full Paginated Snapshots & Backups:** `loadSnapshotFromSupabase()` paginates in 1,000-row batches (never capped at 500), and **Settings → Export Backup JSON** exports the active Cloud + Local snapshot cleanly.
+- **Mandatory WhatsApp on Customer Mobile:** Whenever a 10+ digit customer mobile number is entered on a POS bill or Exchange bill, WhatsApp sending triggers automatically on save (with a visible retry / `wa.me` fallback banner if delivery fails).

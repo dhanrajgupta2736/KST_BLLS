@@ -896,11 +896,11 @@ export const SalesPage: React.FC<SalesPageProps> = ({
             setExchangeTargetSale(null);
           }}
           onSaveExchange={onSaveSale}
-          onComplete={(saved, printed) => {
+          onComplete={(saved, printed, waNote) => {
             setExchangeModalOpen(false);
             setExchangeTargetSale(null);
             notify(
-              `Saved Exchange #${saved.invoiceNo} (Net ${formatInr(saved.netTotal)})${printed ? ' · Printed' : ''}`
+              `Saved Exchange #${saved.invoiceNo} (Net ${formatInr(saved.netTotal)})${printed ? ' · Printed' : ''}${waNote ? ` · ${waNote}` : ''}`
             );
           }}
         />

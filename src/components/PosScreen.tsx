@@ -29,6 +29,7 @@ import {
   shouldTriggerWholesaleForParty,
 } from '../lib/calculations';
 import { formatInr, toLocalDateTimeInputValue } from '../lib/format';
+import { type ReceiptRenderContext } from '../lib/printLayouts';
 import { printReceipt } from '../lib/printerBridge';
 import { formatBillWhatsAppMessage, sendWhatsAppSmart } from '../lib/whatsappClient';
 import { ExchangeModal } from './ExchangeModal';
@@ -161,9 +162,13 @@ export const PosScreen: React.FC<PosScreenProps> = ({
   const [showDropdown, setShowDropdown] = React.useState(false);
   const [dropdownIdx, setDropdownIdx] = React.useState(0);
   const [showCustomerDropdown, setShowCustomerDropdown] = React.useState(false);
-  const [sendWhatsAppOnSave, setSendWhatsAppOnSave] = React.useState(
-    data.settings.whatsappAutoSend
-  );
+  const [waFailedAlert, setWaFailedAlert] = React.useState<{
+    sale: Sale;
+    mobile: string;
+    message: string;
+    receiptCtx: ReceiptRenderContext;
+    error: string;
+  } | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [exchangeModalOpen, setExchangeModalOpen] = React.useState(false);
   const [toast, setToast] = React.useState<string | null>(null);
@@ -368,7 +373,12 @@ export const PosScreen: React.FC<PosScreenProps> = ({
       partyId: undefined,
       customerQuery: val,
       customerName: val.trim() || 'Walk-in Customer',
-      customerMobile: cleanDigits.length >= 6 ? cleanDigits : '',
+      customerMobile:
+        cleanDigits.length >= 10
+          ? cleanDigits.slice(-10)
+          : cleanDigits.length >= 6
+            ? cleanDigits
+            : '',
       pricingMode: 'RETAIL',
       lines: applyPricingModeToLines(prev.lines, 'RETAIL'),
     }));
@@ -509,7 +519,8 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         }
       }
 
-      if (sendWhatsAppOnSave && saved.customerMobile) {
+      const mobileDigits = saved.customerMobile.replace(/\D/g, '');
+      if (mobileDigits.length >= 10) {
         const waMsg = formatBillWhatsAppMessage(saved, data.settings);
         const waRes = await sendWhatsAppSmart(
           saved.customerMobile,
@@ -519,15 +530,24 @@ export const PosScreen: React.FC<PosScreenProps> = ({
           receiptCtx
         );
         if (waRes.ok) {
+          setWaFailedAlert(null);
           notes.push(
             waRes.method === 'CLOUD_API'
               ? 'WA Cloud Sent'
               : waRes.method === 'DIRECT'
-                ? 'WA Queued'
+                ? 'WA Sent'
                 : 'WA Opened'
           );
-        } else if (waRes.error) {
-          notes.push(`WA: ${waRes.error}`);
+        } else {
+          const errText = waRes.error || 'WhatsApp send failed';
+          notes.push(`WA Failed: ${errText}`);
+          setWaFailedAlert({
+            sale: saved,
+            mobile: saved.customerMobile,
+            message: waMsg,
+            receiptCtx,
+            error: errText,
+          });
         }
       }
 
@@ -795,6 +815,60 @@ export const PosScreen: React.FC<PosScreenProps> = ({
           >
             Cancel Edit
           </button>
+        </div>
+      )}
+
+      {waFailedAlert && (
+        <div className="bg-rose-50 border-b border-rose-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900 shrink-0">
+          <div>
+            <b>Mandatory WhatsApp Bill Failed (#{waFailedAlert.sale.invoiceNo} → {waFailedAlert.mobile}):</b>{' '}
+            {waFailedAlert.error}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                const retry = await sendWhatsAppSmart(
+                  waFailedAlert.mobile,
+                  waFailedAlert.message,
+                  data.settings,
+                  waFailedAlert.sale,
+                  waFailedAlert.receiptCtx
+                );
+                if (retry.ok) {
+                  setWaFailedAlert(null);
+                  showBanner(`WhatsApp sent for #${waFailedAlert.sale.invoiceNo}`);
+                } else {
+                  setWaFailedAlert((prev) =>
+                    prev ? { ...prev, error: retry.error || 'Retry failed' } : null
+                  );
+                }
+              }}
+              className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+            >
+              Retry Direct
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const normalized = waFailedAlert.mobile.replace(/\D/g, '').slice(-10);
+                window.open(
+                  `https://wa.me/91${normalized}?text=${encodeURIComponent(waFailedAlert.message)}`,
+                  '_blank'
+                );
+              }}
+              className="px-2.5 py-1 rounded bg-white border border-rose-300 hover:bg-rose-100 text-[11px] font-bold text-rose-900 cursor-pointer"
+            >
+              Open wa.me
+            </button>
+            <button
+              type="button"
+              onClick={() => setWaFailedAlert(null)}
+              className="px-2 py-1 text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -1194,19 +1268,25 @@ export const PosScreen: React.FC<PosScreenProps> = ({
               </div>
             </div>
 
-            {/* Send Bill via WhatsApp option */}
-            <label className="flex items-center justify-between px-2.5 py-2 rounded border border-[#e4e9f0] bg-slate-50/70 cursor-pointer text-xs">
-              <span className="flex items-center gap-1.5 font-medium text-slate-700">
-                <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                Send Bill on WhatsApp
-              </span>
-              <input
-                type="checkbox"
-                checked={sendWhatsAppOnSave}
-                onChange={(e) => setSendWhatsAppOnSave(e.target.checked)}
-                className="accent-emerald-600 w-3.5 h-3.5"
-              />
-            </label>
+            {/* Mandatory WhatsApp Auto-Send Indicator */}
+            {activeTab.customerMobile.replace(/\D/g, '').length >= 10 ? (
+              <div className="flex items-center justify-between px-2.5 py-2 rounded border border-emerald-200 bg-emerald-50 text-xs">
+                <span className="flex items-center gap-1.5 font-semibold text-emerald-900">
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  WhatsApp Auto-Send: Mandatory
+                </span>
+                <span className="font-mono font-bold text-[11px] text-emerald-800">
+                  {activeTab.customerMobile.replace(/\D/g, '').slice(-10)}
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between px-2.5 py-2 rounded border border-[#e4e9f0] bg-slate-50/70 text-[11px] text-slate-500">
+                <span className="flex items-center gap-1.5">
+                  <MessageCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  Add customer mobile [F11] for auto WhatsApp bill
+                </span>
+              </div>
+            )}
 
             {activeTab.remarks && (
               <div className="text-[11px] bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-slate-600">
@@ -1499,10 +1579,10 @@ export const PosScreen: React.FC<PosScreenProps> = ({
             setTimeout(() => scanRef.current?.focus(), 50);
           }}
           onSaveExchange={onSaveSale}
-          onComplete={(saved, printed) => {
+          onComplete={(saved, printed, waNote) => {
             setExchangeModalOpen(false);
             showBanner(
-              `Exchange #${saved.invoiceNo} saved (Net ${formatInr(saved.netTotal)})${printed ? ' · Printed' : ''}`
+              `Exchange #${saved.invoiceNo} saved (Net ${formatInr(saved.netTotal)})${printed ? ' · Printed' : ''}${waNote ? ` · ${waNote}` : ''}`
             );
             setTimeout(() => scanRef.current?.focus(), 60);
           }}

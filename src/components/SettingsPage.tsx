@@ -17,10 +17,10 @@ import type {
   ShopSettings,
 } from '../types';
 import {
-  exportLocalSnapshotJson,
+  exportActiveSnapshotJson,
   getSavedSupabaseConfig,
-  importLocalSnapshotJson,
   resetLocalDemoData,
+  restoreBackupSnapshot,
   saveSupabaseConfig,
 } from '../lib/db';
 import {
@@ -199,7 +199,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }
 
   function handleExportJson() {
-    const json = exportLocalSnapshotJson();
+    const json = exportActiveSnapshotJson(data);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -615,7 +615,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* Local Backups & Future Roadmap Status */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-          <h3 className="text-sm font-bold text-slate-900">Local Backup & Reset</h3>
+          <h3 className="text-sm font-bold text-slate-900">
+            Full Shop Backup &amp; Restore ({storageMode === 'SUPABASE' ? 'Cloud + Local' : 'Local'})
+          </h3>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -632,11 +634,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               onChange={async (e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
-                const txt = await file.text();
-                importLocalSnapshotJson(txt);
-                await onReloadAll();
-                notify('Restored local backup successfully');
-                e.target.value = '';
+                try {
+                  const txt = await file.text();
+                  await restoreBackupSnapshot(txt);
+                  await onReloadAll();
+                  notify(
+                    storageMode === 'SUPABASE'
+                      ? 'Restored backup and synced to Supabase Cloud!'
+                      : 'Restored local backup successfully'
+                  );
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : 'Backup restore failed');
+                } finally {
+                  e.target.value = '';
+                }
               }}
             />
             <button
